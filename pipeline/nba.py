@@ -974,6 +974,10 @@ def run_grade(frames):
         return out.actual(pid, date, market)
     results["diamonds"] = diamonds.grade((OUT / "diamonds").glob("*.json"), gem_actual)
     results["clv"] = build.clv.summarize(HISTORY.glob("*.json"))
+    import v2_track
+    results["v2"] = v2_track.track(HISTORY.glob("*.json"),
+                                   lambda r, d: out.actual(r["pid"], d, r["market"]) if out.date_complete(d) else "pending")
+    log(f"nba v2 live: open {results['v2']['open'][-1]} close {results['v2']['close'][-1]}")
     log(f"nba diamonds: {results['diamonds']['overall']}")
     RESULTS.write_text(json.dumps(results, separators=(",", ":")))
     log(f"nba results: {len(graded)} graded slates, pending {pending}, backtest {len(bt)} projections, "
@@ -1053,6 +1057,22 @@ def main():
     injuries = fetch_injuries(team_name_map(sched))
     props, defense, games = build_props(box, sched, date, lines, corr, injuries)
     OUT.mkdir(parents=True, exist_ok=True)
+    model = "v1"
+    if mode != "sample" and os.environ.get("V2", "1") != "0":
+        try:   # model v2 (pipeline/v2_nba.py): gradient-boosted projections replace v1's numbers on the 5 stat markets
+            import v2_nba
+            raw = pd.concat([pd.read_csv(download("box", SOURCES["box"]), low_memory=False)] +
+                            [pd.read_csv(download(f"box_{y}", f"{SDV}/espn_nba_player_boxscores/player_box_{y}.csv", 24 * 30),
+                                         low_memory=False) for y in range(SEASON - 3, SEASON)], ignore_index=True)
+            fut = list({p["pid"]: {"athlete_id": p["pid"], "team": p["team"], "opp": p["opp"], "home": p["home"], "date": date}
+                        for p in props if p["market"] in v2_nba.TARGET}.values())
+            mus = v2_nba.predict(raw[raw.game_date.astype(str) < date], fut)
+            n_v2 = v2_nba.apply(props, mus)
+            props.sort(key=lambda p: (p["role_change"] is not None, -abs(p["edge_sd"])))
+            model = "v2"
+            log(f"model v2: {n_v2} props re-projected for {len(fut)} players")
+        except Exception as e:
+            log(f"model v2 failed ({e}); keeping v1 numbers")
     kalshi_status = build.attach_kalshi(props, games, "nba", mode)
     news_status = build.attach_news(props, "nba", lambda p: p.get("pid"))
     paper_status = None
@@ -1078,7 +1098,7 @@ def main():
         "stats_through_week": label_date(str(box.date.max())), "usage": usage,
         "markets": {k: v[1] for k, v in MARKETS.items()}, "games": games, "props": props,
         "defense": defense, "corrections": corr_info, "injuries_ok": injuries.get("ok", False),
-        "kalshi": kalshi_status, "news": news_status, "diamonds": gems,
+        "kalshi": kalshi_status, "news": news_status, "diamonds": gems, "model": model,
     }
     (OUT / "props.json").write_text(json.dumps(payload, separators=(",", ":")))
     log(f"nba: wrote {len(props)} props -> {OUT / 'props.json'}")

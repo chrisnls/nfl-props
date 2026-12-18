@@ -468,6 +468,14 @@ def run(frames: dict) -> None:
     results = build_results(out, frames)
     results["diamonds"] = grade_diamonds(out)
     results["clv"] = build.clv.summarize(HISTORY.glob("week_*.json"))
+    import v2_track
+
+    def v2_actual(r, key):
+        if not out.game_complete(r.get("game")):
+            return "pending"
+        return out.actual(r["pid"], int(key.split("_")[1]), r["market"])
+    results["v2"] = v2_track.track(HISTORY.glob("week_*.json"), v2_actual)
+    log(f"v2 live: open {results['v2']['open'][-1]} close {results['v2']['close'][-1]}")
     RESULTS.write_text(json.dumps(results, separators=(",", ":")))
     log(f"results: {results['graded_weeks']} graded weeks {results['graded_week_list']}, "
         f"pending {results['pending_weeks']}, overall {results['overall']}")

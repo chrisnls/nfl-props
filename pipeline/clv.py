@@ -66,7 +66,8 @@ def with_open(row: dict, prev: dict | None, p: dict) -> dict:
                 row[k] = v
         return row
     row.update({"open_fetched": row.get("fetched"), "open_line": row.get("line"), "open_over": row.get("over"),
-                "open_under": row.get("under"), "open_fair": row.get("fair_med"), "open_signals": signals(p)})
+                "open_under": row.get("under"), "open_fair": row.get("fair_med"), "open_signals": signals(p),
+                "open_p": row.get("p_over"), "open_mv": row.get("mv")})
     return row
 
 

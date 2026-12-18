@@ -306,7 +306,7 @@ let KICK = {};
 
 let DATA, props = [], state = {markets:new Set(), games:new Set(), sort:'edge', min:5, q:'', sel:null, side:'', str:'', venue:''};
 // remember the over/under choice between visits
-try { state.side = localStorage.getItem('side') || ''; state.str = localStorage.getItem('strength') || ''; state.sort = localStorage.getItem('sort') || 'game'; if (state.sort === 'value') state.sort = 'game'; state.venue = localStorage.getItem('venue') || ''; } catch (e) {}
+try { state.side = localStorage.getItem('side') || ''; state.str = localStorage.getItem('strength') || ''; state.sort = localStorage.getItem('sortv3') ? (localStorage.getItem('sort') || 'edge') : 'edge'; if (state.sort === 'value') state.sort = 'edge'; state.venue = localStorage.getItem('venue') || ''; } catch (e) {}
 let slip = JSON.parse(localStorage.getItem(SK('slip')) || '[]');
 
 async function load(){
@@ -314,7 +314,7 @@ async function load(){
   DATA = await r.json();
   props = DATA.props;
   const gen = new Date(DATA.generated);
-  $('#meta').textContent = `${NBA ? DATA.week : 'Week ' + DATA.week} · stats thru ${NBA ? '' : 'wk '}${DATA.stats_through_week} · lines ${new Date(DATA.lines_fetched || DATA.generated).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}` +
+  $('#meta').textContent = `${DATA.model === 'v2' ? 'Model v2 · ' : ''}${NBA ? DATA.week : 'Week ' + DATA.week} · stats thru ${NBA ? '' : 'wk '}${DATA.stats_through_week} · lines ${new Date(DATA.lines_fetched || DATA.generated).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}` +
     (DATA.mode === 'cached' ? ` (reused · stats updated ${gen.toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})})` : '') +
     (DATA.usage && DATA.usage.remaining ? ` · ${DATA.usage.remaining} API credits left` : '');
   if (DATA.mode === 'sample') {
@@ -353,7 +353,7 @@ async function load(){
   panel.onclick = e => e.stopPropagation();
   document.addEventListener('click', () => { panel.hidden = true; $('#gameBtn').setAttribute('aria-expanded', 'false'); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape') panel.hidden = true; });
-  $('#sortSel').onchange = e => { state.sort = e.target.value; try { localStorage.setItem('sort', state.sort); localStorage.setItem('sortv2', '1'); } catch (err) {} render(); };
+  $('#sortSel').onchange = e => { state.sort = e.target.value; try { localStorage.setItem('sort', state.sort); localStorage.setItem('sortv3', '1'); } catch (err) {} render(); };
   $('#sideSel').value = state.side;
   $('#strSel').value = state.str;
   $('#strSel').onchange = e => { state.str = e.target.value; try { localStorage.setItem('strength', state.str); } catch (err) {} render(); };
@@ -375,12 +375,15 @@ const strength = p => { const a = Math.abs(esd(p)); return a >= 1 ? 'Strong' : a
 // What the board SHOWS for a strength: the model's lean vs the books, not a pick. Graded leans showed no skill over
 // the books (docs/HANDOFF.md 11/19), so the labels say "lean" and carry their season record.
 const LEAN = {Strong: 'Big lean', Solid: 'Model lean', Lean: 'Slight lean', Thin: 'No lean'};
-const leanRec = st => { const b = ((RESULTS_BOARD && RESULTS_BOARD.by_edge) || []).find(x => x.bucket.startsWith(st));
+const leanRec = (st, p) => {
+  if (p && p.mv === 2) { const t = RESULTS_BOARD && RESULTS_BOARD.v2 && RESULTS_BOARD.v2.open[{Lean: 0, Solid: 1, Strong: 2}[st]];
+    return t && t.n ? `v2 live: ${t.w}–${t.l} at opening prices` : 'v2 · new, record starts now'; }
+  const b = ((RESULTS_BOARD && RESULTS_BOARD.by_edge) || []).find(x => x.bucket.startsWith(st));
   return b && b.n ? `${b.w}–${b.l} this season` : ''; };
 let RESULTS_BOARD = null;
 const leanBucket = b => b.replace(/^Strong/, 'Big lean').replace(/^Solid/, 'Model lean').replace(/^Lean/, 'Slight lean').replace(/^Thin/, 'No lean');
 // full rating, e.g. "Solid under" ("Thin" has no side); thin-history props aren't rated
-const rating = p => isThin(p) || (p.role_change && ['lowuse', 'uncal'].includes(p.role_change.why)) ? 'Not rated' : p.no_bet_side ? 'Thin' : strength(p) === 'Thin' ? 'Thin' : `${strength(p)} ${p.edge >= 0 ? 'over' : 'under'}`;   // TD yes/no map onto over/under for sorting
+const rating = p => isThin(p) || (p.role_change && ['lowuse', 'uncal', 'lowline'].includes(p.role_change.why)) ? 'Not rated' : p.no_bet_side ? 'Thin' : strength(p) === 'Thin' ? 'Thin' : `${strength(p)} ${p.edge >= 0 ? 'over' : 'under'}`;   // TD yes/no map onto over/under for sorting
 // rank for the strength sorts: Strong over 0 … Lean over 2, Thin 3, Lean under 4 … Strong under 6, not rated last
 const RANK = {'Strong over':0, 'Solid over':1, 'Lean over':2, 'Thin':3, 'Lean under':4, 'Solid under':5, 'Strong under':6, 'Not rated':7};
 const strMatch = (p, f) => { if (!f) return true; const r = rating(p);
@@ -394,14 +397,17 @@ const isBinM = m => m in BIN;
 const isBin = p => isBinM(p.market);
 const SIDE = (p, side) => isBin(p) ? (side === 'Over' ? 'Yes' : 'No') : side;     // yes/no market wording
 const ptsTxt = x => (x > 0 ? '+' : '') + Math.round(x * 100) + ' pts';
-const gapText = p => isTD(p) ? `${pct(p.p_over)} ${BIN[p.market]}` : isBin(p) ? `vs book ${pct(p.fair_over)}` : p.edge === 0 ? 'right on the line' : `${Math.abs(p.edge)} ${p.edge > 0 ? 'over' : 'under'} the line`;
-const strTip = p => isBin(p) ? `Model gives him ${pct(p.p_over)} ${BIN[p.market]}${isTD(p) ? ` (expected TDs ${p.proj})` : ` (simulated from ${p.proj_min} projected minutes)`}; the book's price implies ${pct(p.fair_over)}${p.under == null ? ' (incl. vig — no "No" price posted)' : ''}. Gap ${ptsTxt(p.edge)}. Big lean ≥ 10 pts, model lean ≥ 6, slight ≥ 3. A lean is the model's opinion, not a pick: graded leans haven't beaten the books.` : `Projection is ${gapText(p)}. That gap is ${Math.abs(esd(p)).toFixed(1)}× this player's normal game-to-game swing (σ ${p.sd}). Big lean ≥ 1×, model lean ≥ 0.6×, slight ≥ 0.3×. A lean is the model's opinion, not a pick: graded leans haven't beaten the books.`;
+const isV2 = p => p.mv === 2;
+const gapText = p => isV2(p) ? `${pct(p.p_over)} over · books ${pct(p.fair_over)}` : isTD(p) ? `${pct(p.p_over)} ${BIN[p.market]}` : isBin(p) ? `vs book ${pct(p.fair_over)}` : p.edge === 0 ? 'right on the line' : `${Math.abs(p.edge)} ${p.edge > 0 ? 'over' : 'under'} the line`;
+const strTip = p => isV2(p) ? `Model v2 projects ${p.proj} and gives the over ${pct(p.p_over)}; the books' odds imply ${pct(p.fair_over)}. Gap ${ptsTxt(p.edge)}. Big lean = 10+ points, model lean = 6+, slight = 3+. In testing the bigger gaps did best, mostly at the first posted price.` : isBin(p) ? `Model gives him ${pct(p.p_over)} ${BIN[p.market]}${isTD(p) ? ` (expected TDs ${p.proj})` : ` (simulated from ${p.proj_min} projected minutes)`}; the book's price implies ${pct(p.fair_over)}${p.under == null ? ' (incl. vig — no "No" price posted)' : ''}. Gap ${ptsTxt(p.edge)}. Big lean ≥ 10 pts, model lean ≥ 6, slight ≥ 3. A lean is the model's opinion, not a pick: graded leans haven't beaten the books.` : `Projection is ${gapText(p)}. That gap is ${Math.abs(esd(p)).toFixed(1)}× this player's normal game-to-game swing (σ ${p.sd}). Big lean ≥ 1×, model lean ≥ 0.6×, slight ≥ 0.3×. A lean is the model's opinion, not a pick: graded leans haven't beaten the books.`;
 const isThin = p => p.role_change && p.role_change.why === 'thin';
 const INJ_ABBR = {'out':'OUT', 'doubtful':'DBT', 'questionable':'Q', 'day-to-day':'GTD', 'probable':'P', 'suspension':'SUSP'};
 const injAbbr = st => INJ_ABBR[String(st).toLowerCase()] || String(st)[0];
 const injCls = st => /questionable|day-to-day|probable/i.test(st) ? 'q' : 'inj';
 const vacWho = r => (r.who || []).map(w => `${w.name} (${w.why}, ${Math.max(w.targets, w.carries)}% of ${w.targets >= w.carries ? 'targets' : 'carries'})`).join(', ');
-const roleWhy = r => r.why === 'market'
+const roleWhy = r => r.why === 'lowline'
+  ? `Rushing-yard lines this low (scrambles and kneel-downs) can't be modeled well: in testing the model's picks here hit 39% against the books' 49%, so it isn't rated`
+  : r.why === 'market'
   ? `The books put this at ${pct(r.book)} to go over; the model says ${pct(r.model)}. A gap this big almost always means news the game log can't see (a trade, an injury, a new role). In graded props, the model's side won under half the time at gaps like this, so it isn't rated`
   : r.why === 'vacated'
   ? `${r.names.join(' and ')} ${r.names.length > 1 ? 'are' : 'is'} gone, leaving ${r.share}% of the team's ${r.kind} to redistribute. The model leans under off games when he had a smaller role, so that lean is probably stale`
@@ -429,6 +435,7 @@ const roleTag = p => (!p.role_change ? '' : p.role_change.why === 'injury' ? ''
   : p.role_change.why === 'absent' ? `<span class="tag role" title="${roleWhy(p.role_change)}">Hasn't played since wk ${p.role_change.last_week}</span>`
   : p.role_change.why === 'lowuse' ? `<span class="tag role" title="${roleWhy(p.role_change)}">Low usage · not rated</span>`
   : p.role_change.why === 'uncal' ? `<span class="tag role" title="${roleWhy(p.role_change)}">Not rated yet</span>`
+  : p.role_change.why === 'lowline' ? `<span class="tag role" title="${roleWhy(p.role_change)}">Low line · not rated</span>`
   : isThin(p)
   ? `<span class="tag role" title="${roleWhy(p.role_change)}">Thin history · ${p.role_change.games} g</span>`
   : `<span class="tag role" title="${roleWhy(p.role_change)}">Role ${p.role_change.dir === 'up' ? '↑' : '↓'}</span>`)
@@ -500,7 +507,7 @@ function render(){
   let list = props.filter(p => state.markets.has(p.market) && (!KAL() || (p.kalshi && bestSide(p).price != null)) && (!state.side || bestSide(p).side === state.side) && strMatch(p, state.str) && (!state.games.size || state.games.has(p.game)) && (p.games.length >= state.min || isThin(p)) &&
     (!state.q || (p.player + ' ' + p.team + ' ' + p.opp).toLowerCase().includes(state.q)));
   const key = {
-    edge: p => -Math.abs(esd(p)), ev: p => -(bestSide(p).ev ?? -9), hit: p => -(p.hit_l5 ?? 0),
+    edge: p => (DATA.model === 'v2' && !isV2(p) ? 1000 : 0) - Math.abs(esd(p)), ev: p => -(bestSide(p).ev ?? -9), hit: p => -(p.hit_l5 ?? 0),
     value: p => 0, game: p => (KICK[p.game] ? new Date(KICK[p.game]).getTime() / 6e4 : 9e9),
     over: p => -esd(p), under: p => esd(p), player: p => 0,
     // strength buckets in order, strongest edge first within each bucket
@@ -529,7 +536,7 @@ function render(){
       <div><span class="k">Over ${fmtOdds(p.over)} · Under ${fmtOdds(p.under)}</span>
         <span class="num" style="color:var(--ink3);font-size:12px">book ${pct(p.fair_over)} over</span></div>`
       : `<div class="num" title="${strTip(p)}"><span class="k">${isTD(p) ? 'xTD' : isBin(p) ? 'Model' : 'Proj'}</span>${isBin(p) && !isTD(p) ? pct(p.p_over) : p.proj} <span class="sig" style="white-space:nowrap">${gapText(p)}</span>
-        <span class="str ${strength(p) === 'Thin' || p.no_bet_side ? 'thin' : p.edge >= 0 ? 'pos' : 'neg'}" ${p.no_bet_side ? `title="The model leans No (book ${pct(p.fair_over)} vs model ${pct(p.p_over)}), but no book posts a No price"` : ''}>${p.no_bet_side ? 'No bet · leans no' : strength(p) === 'Thin' ? 'No lean' : `${LEAN[strength(p)]} ${isBin(p) ? (p.edge >= 0 ? 'yes' : 'no') : p.edge >= 0 ? 'over' : 'under'}`}</span>${strength(p) !== 'Thin' && !p.no_bet_side && leanRec(strength(p)) ? `<span class="sig" style="display:block;white-space:nowrap" title="How the model's ${LEAN[strength(p)].toLowerCase()}s have done on graded props (the side it leans, at -110)">${leanRec(strength(p))}</span>` : ''}</div>
+        <span class="str ${strength(p) === 'Thin' || p.no_bet_side ? 'thin' : p.edge >= 0 ? 'pos' : 'neg'}" ${p.no_bet_side ? `title="The model leans No (book ${pct(p.fair_over)} vs model ${pct(p.p_over)}), but no book posts a No price"` : ''}>${p.no_bet_side ? 'No bet · leans no' : strength(p) === 'Thin' ? 'No lean' : `${LEAN[strength(p)]} ${isBin(p) ? (p.edge >= 0 ? 'yes' : 'no') : p.edge >= 0 ? 'over' : 'under'}`}</span>${strength(p) !== 'Thin' && !p.no_bet_side && leanRec(strength(p), p) ? `<span class="sig" style="display:block;white-space:nowrap" title="How the model's ${LEAN[strength(p)].toLowerCase()}s have done on graded props (the side it leans, at -110)">${leanRec(strength(p), p)}</span>` : ''}</div>
       <div><span class="k">${SIDE(p, bs.side)} ${fmtOdds(bs.price)} ${bs.book ? BOOK[bs.book] || bs.book : ''}${KAL() && bs.cents != null ? ` · ${bs.cents}¢` : !KAL() && p.kalshi && kalTxt(p, bs.side) ? ` <span class="tag kal" title="Kalshi: ${kalTxt(p, bs.side)} = ${fmtOdds(p.kalshi[bs.side === 'Over' ? 'over' : 'under'])} after the fee">K ${kalTxt(p, bs.side)}</span>` : ''}</span>
         <span class="num side ${bs.ev > 0 ? 'pos' : ''}">${pct(bs.p)}</span> <span class="num" style="color:var(--ink3);font-size:12px">vs ${pct(bs.side === 'Over' ? p.fair_over : 1 - p.fair_over)}</span></div>`}
       <div class="hits">${[['L5', p.hit_l5], ['L10', p.hit_l10], ['Szn', p.hit_season]].map(([l, v]) => `<span><b><i style="width:${v ?? 0}%"></i></b>${v == null ? '—' : v + '%'}</span>`).join('')}</div>
@@ -694,20 +701,20 @@ function openDetail(p){
     ${p.role_change && p.role_change.why === 'usage' ? `<div class="note"><b>Possible role change.</b> His ${p.role_change.metric === 'minutes' ? 'minutes' : 'snap share'} went from ${p.role_change.snap_prior}${p.role_change.metric === 'minutes' ? '' : '%'} to ${p.role_change.snap_recent}${p.role_change.metric === 'minutes' ? ' a game' : '%'} over the last 2 games, but the model still projects off his whole season, so it leans ${p.edge > 0 ? 'over' : 'under'} while his playing time points the other way. Demoted to the bottom of the board — see the breakdown below.</div>` : ''}
     ${isThin(p) ? `<div class="note"><b>Thin history — not rated.</b> ${p.player} has only ${p.role_change.games} game${p.role_change.games === 1 ? '' : 's'} this season (${p.games.map(g => `wk ${g.wk}: ${g.val}`).join(', ')}). That's too few to project honestly — the numbers below are just his average and its spread, not a real forecast. Often this is a backup stepping in for an injured starter, so the book's line reflects a role his games don't show.</div>` : ''}
     ${p.tm_out ? `<div class="note"><b>Teammate out: ${p.tm_out.join(', ')}.</b> Ruled out tonight after playing the last game. Books usually nudge teammates' lines up for this. The model doesn't: in a backtest of 15 nights, teammates of a missing player were already projected without bias, and boosting them made projections worse. These props are graded separately (Results → Teammate out) to see whether the lines overreact.</div>` : ''}
-    ${p.role_change && ['absent', 'lowuse', 'uncal'].includes(p.role_change.why) ? `<div class="note"><b>${p.role_change.why === 'absent' ? 'Stale game log.' : 'Not rated.'}</b> ${roleWhy(p.role_change)}. Demoted to the bottom of the board.</div>` : ''}
+    ${p.role_change && ['absent', 'lowuse', 'uncal', 'lowline'].includes(p.role_change.why) ? `<div class="note"><b>${p.role_change.why === 'absent' ? 'Stale game log.' : 'Not rated.'}</b> ${roleWhy(p.role_change)}. Demoted to the bottom of the board.</div>` : ''}
     ${p.role_change && p.role_change.why === 'injury' ? `<div class="note"><b>On the injury report: ${p.role_change.status}.</b> ${p.injury && p.injury.note ? p.injury.note + ' ' : ''}${p.injury && p.injury.return ? `Estimated return ${p.injury.return}. ` : ''}Books usually pull these lines; if this one is still up, the model can't price a player who may not play. Demoted to the bottom of the board.</div>` : ''}
     ${p.role_change && p.role_change.why === 'minutes' ? `<div class="note"><b>Playing time doesn't match.</b> ${roleWhy(p.role_change)}. The model projects off recent minutes, so its edge here is probably stale. Check the news. Demoted to the bottom of the board, along with his other props.</div>` : ''}
     ${p.role_change && p.role_change.why === 'market' ? `<div class="note"><b>The books know something.</b> ${roleWhy(p.role_change)}. Check the news below. Demoted to the bottom of the board.</div>` : ''}
     ${p.role_change && p.role_change.why === 'newteam' ? `<div class="note"><b>New team.</b> ${roleWhy(p.role_change)}. Demoted to the bottom of the board.</div>` : ''}
     ${p.vacated ? `<div class="note"><b>Teammates gone: ${p.vacated.share}% of the team's ${p.vacated.kind} are open.</b> Since the team's last games: ${vacWho(p.vacated)}. That volume goes to whoever is left, and this player's game log was built with them still there.${p.role_change && p.role_change.why === 'vacated' ? ' The model leans under, which is probably stale, so this prop is demoted.' : ' The model doesn\'t add that volume back yet — Results → Flagged tracks whether these props beat the line.'}</div>` : ''}
-    ${p.role_change && !['usage', 'thin', 'minutes', 'injury', 'absent', 'lowuse', 'uncal', 'market', 'vacated', 'newteam'].includes(p.role_change.why) ? `<div class="note"><b>Possible role change.</b> The line (${p.line}) is ${Math.abs(p.role_change.z)}σ ${p.role_change.dir === 'up' ? 'above' : 'below'} the player's season average of ${p.avg_season} (range ${p.role_change.lo}–${p.role_change.hi}). Books usually move this far only on news — a starter out, a depth-chart change — that the game log doesn't reflect yet, so the edge here is likely the model being stale. Demoted to the bottom of the board.</div>` : ''}
+    ${p.role_change && !['usage', 'thin', 'minutes', 'injury', 'absent', 'lowuse', 'uncal', 'market', 'vacated', 'newteam', 'lowline'].includes(p.role_change.why) ? `<div class="note"><b>Possible role change.</b> The line (${p.line}) is ${Math.abs(p.role_change.z)}σ ${p.role_change.dir === 'up' ? 'above' : 'below'} the player's season average of ${p.avg_season} (range ${p.role_change.lo}–${p.role_change.hi}). Books usually move this far only on news — a starter out, a depth-chart change — that the game log doesn't reflect yet, so the edge here is likely the model being stale. Demoted to the bottom of the board.</div>` : ''}
     <div class="grid">
       <div class="tile"><span class="k">Line</span><div class="v">${p.line}</div><div class="meta">${p.books.length > 1 ? p.books.length + ' books' : (BOOK[p.books[0]] || '')}${p.line_spread ? ' · ±' + p.line_spread : ''}</div></div>
       ${isThin(p) ? `<div class="tile"><span class="k">Average</span><div class="v">${p.avg_season}</div><div class="meta">${p.games.length} game${p.games.length === 1 ? '' : 's'} · no projection</div></div>`
         : isBin(p) && !isTD(p) ? `<div class="tile"><span class="k">Projected minutes</span><div class="v">${p.proj_min}</div><div class="meta">simulated 4,000 games</div></div>`
         : isTD(p) ? `<div class="tile"><span class="k">Expected TDs</span><div class="v">${p.proj}</div><div class="meta">usage + his TD rate, game total</div></div>`
         : `<div class="tile"><span class="k">Projection</span><div class="v">${p.proj}</div><div class="meta">σ ${p.sd}</div></div>`}
-      ${isThin(p) ? '' : `<div class="tile"><span class="k">Edge</span><div class="v ${p.edge >= 0 ? 'pos' : 'neg'}">${isBin(p) ? ptsTxt(p.edge) : (p.edge > 0 ? '+' : '') + p.edge}</div><div class="meta" title="${strTip(p)}">${isThin(p) ? 'not rated · too few games' : isBin(p) ? `${LEAN[strength(p)]} · model vs book${leanRec(strength(p)) ? ' · ' + leanRec(strength(p)) : ''}` : `${LEAN[strength(p)]} · ${Math.abs(esd(p)).toFixed(1)}× normal swing${leanRec(strength(p)) ? ' · ' + leanRec(strength(p)) : ''}`}</div></div>`}
+      ${isThin(p) ? '' : `<div class="tile"><span class="k">Edge</span><div class="v ${p.edge >= 0 ? 'pos' : 'neg'}">${isBin(p) || isV2(p) ? ptsTxt(p.edge) : (p.edge > 0 ? '+' : '') + p.edge}</div><div class="meta" title="${strTip(p)}">${isThin(p) ? 'not rated · too few games' : isBin(p) || isV2(p) ? `${LEAN[strength(p)]} · model vs book${leanRec(strength(p), p) ? ' · ' + leanRec(strength(p), p) : ''}` : `${LEAN[strength(p)]} · ${Math.abs(esd(p)).toFixed(1)}× normal swing${leanRec(strength(p), p) ? ' · ' + leanRec(strength(p), p) : ''}`}</div></div>`}
       <div class="tile"><span class="k">${isTD(p) ? 'P(scores)' : isBin(p) ? 'P(' + p.label.toLowerCase() + ')' : 'P(over)'}</span><div class="v">${isThin(p) ? '—' : pct(p.p_over)}</div><div class="meta">book ${pct(p.fair_over)}</div></div>
       <div class="tile"><span class="k">${SIDE(p, 'Over')}</span><div class="v">${fmtOdds(p.over)}</div><div class="meta">${BOOK[p.over_book] || ''} · EV ${p.ev_over == null || isThin(p) ? '—' : (p.ev_over * 100).toFixed(1) + '%'}</div></div>
       <div class="tile"><span class="k">${SIDE(p, 'Under')}</span><div class="v">${fmtOdds(p.under)}</div><div class="meta">${BOOK[p.under_book] || ''} · EV ${p.ev_under == null || isThin(p) ? '—' : (p.ev_under * 100).toFixed(1) + '%'}</div></div>
@@ -959,6 +966,7 @@ function renderResults(R){
       <div class="tile"><span class="k">Graded</span><div class="v">${R.graded_weeks} ${R.period === 'day' ? 'day' : 'wk'}${R.graded_weeks === 1 ? '' : 's'}</div><div class="meta">${o.n} props${Object.keys(R.partial_weeks || {}).length ? ' · ' + Object.entries(R.partial_weeks).map(([w, t]) => `wk ${w}: ${t} so far`).join(', ') : pend ? ' · pending ' + pend : ''}</div></div>
     </div>
     <p class="muted small">Record = the side the model leans, unflagged props only. Units and ROI use the best price actually posted for that side (not a flat -110, which flattered heavily priced sides). "Books said" is how often the books' own no-vig odds expected those picks to hit; "vs books" is the gap. That gap is the real scoreboard: a model with an edge shows up positive there.</p>
+    ${v2HTML(R.v2)}
     ${clvHTML(R.clv)}
     ${paperHTML(R.paper)}
 
@@ -988,6 +996,19 @@ function renderResults(R){
 
     ${(R.by_week || []).length ? `<div class="sec">By ${R.period === 'day' ? 'day' : 'week'}</div><table class="log">${recHead(R.period === 'day' ? 'Date' : 'Week')}${R.by_week.map(w => recRow(w.label || 'Week ' + w.week, w)).join('')}</table>` : ''}
     <p class="muted small">Updated ${R.updated ? new Date(R.updated).toLocaleString([], {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'}) : '—'}</p>`;
+}
+
+// model v2's live record by size of disagreement, at the first posted price and at the last pre-game price
+function v2HTML(V){
+  if (!V) return '';
+  const names = [...(V.tiers || []), 'Model + big leans (6+ pts)'];
+  const cell = r => !r || !r.n ? '<td class="num muted">—</td><td class="num muted">—</td><td class="num muted">—</td>'
+    : `<td class="num">${r.w}–${r.l}</td><td class="num"><span class="${r.vs_book > 0 ? 'pos' : r.vs_book < 0 ? 'neg' : ''}">${r.hit_pct}% vs ${r.book_hit}%</span></td><td class="num ${signCls(r.roi)}">${r.roi > 0 ? '+' : ''}${r.roi}%</td>`;
+  return `<div class="sec">Model v2 — live record${V.since ? ' since ' + String(V.since).replace('week_', 'week ') : ''}</div>
+    <table class="log"><tr><th style="text-align:left">Model vs books</th><th colspan="3">At the first posted price</th><th colspan="3">At the last price before the game</th></tr>
+      <tr><th></th><th>Record</th><th>Hit vs books</th><th>ROI</th><th>Record</th><th>Hit vs books</th><th>ROI</th></tr>
+      ${names.map((n, i) => `<tr><td style="text-align:left">${n}</td>${cell(V.open[i])}${cell(V.close[i])}</tr>`).join('')}</table>
+    <p class="muted small">Model v2 is a machine-learning projection trained on several seasons. In the backtest it beat the books at the <b>first posted price</b>, more so the bigger its disagreement (${NBA ? 'NBA, 3 weeks: 6+ points returned +2.0%, 10+ points +3.8%' : 'NFL, 3 weeks: 10+ points returned +2.6%; smaller gaps lost about 1%'}), and roughly broke even or lost by game time. This table is the live check from the day it went on the site (Dec 18). Flagged props are left out. Until it has a few hundred picks per row, treat it as unproven.</p>`;
 }
 
 // Kalshi limit-order paper trade on 80-95c rungs (pipeline/paper.py); nothing is ever placed

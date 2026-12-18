@@ -261,7 +261,8 @@ def r1(x: float | None) -> float | None:
 def load_frames() -> dict[str, pd.DataFrame]:
     frames = {k: pd.read_csv(download(k, u), low_memory=False) for k, u in SOURCES.items()}
     g = frames["games"]
-    frames["games"] = g[(g.season == SEASON) & (g.game_type == "REG")].copy()
+    frames["games_all"] = g          # every season, for model v2's spread/total features
+    frames["games"] = g[(g.season == SEASON) & g.game_type.isin(["REG", "WC", "DIV", "CON", "SB"])].copy()   # incl. playoffs
     st = frames["stats"].copy()
     st["anytime_tds"] = st.rushing_tds.fillna(0) + st.receiving_tds.fillna(0)
     st["touches"] = st.carries.fillna(0) + st.targets.fillna(0)
@@ -875,7 +876,7 @@ def build_props(stats, games, injuries, snaps, week, lines, corrections=None, ro
 # ----------------------------------------------------------------------------- history
 SNAP_FIELDS = ["id", "pid", "player", "pos", "team", "opp", "game", "market", "label", "line",
                "over", "over_book", "under", "under_book", "proj", "sd", "proj_raw", "sd_raw",
-               "p_over", "edge", "edge_sd", "fair_med", "n_fair"]
+               "p_over", "edge", "edge_sd", "fair_med", "n_fair", "mv", "proj_v1", "p_over_v1"]
 
 
 import clv  # noqa: E402  (pipeline/clv.py: line movement from first to last pre-game pull)
@@ -1022,6 +1023,24 @@ def main() -> None:
     corrections, corr_info = load_corrections()
     props, defense = build_props(stats, games, frames["injuries"], frames["snaps"], week, lines, corrections, frames.get("rosters"))
     OUT.mkdir(parents=True, exist_ok=True)
+    model = "v1"
+    if mode != "sample" and os.environ.get("V2", "1") != "0":
+        try:   # model v2 (pipeline/v2_nfl.py): gradient-boosted projections replace v1's numbers (TD market stays v1)
+            import v2_nfl
+            yrs = range(SEASON - 5, SEASON)
+            st_all = pd.concat([frames["stats"]] + [pd.read_csv(download(f"stats_{y}", f"{NFLVERSE}/stats_player/stats_player_week_{y}.csv", 24 * 30),
+                                                             low_memory=False) for y in yrs], ignore_index=True)
+            sn_all = pd.concat([frames["snaps"]] + [pd.read_csv(download(f"snaps_{y}", f"{NFLVERSE}/snap_counts/snap_counts_{y}.csv", 24 * 30),
+                                                             low_memory=False) for y in yrs], ignore_index=True)
+            fut = list({p["pid"]: {"player_id": p["pid"], "name": p["player"], "position": p["pos"], "team": p["team"], "opp": p["opp"],
+                                   "season": SEASON, "week": week, "game_id": p["game"]}
+                        for p in props if p["market"] in v2_nfl.TARGET and p["pos"] in ("QB", "RB", "WR", "TE")}.values())
+            n_v2 = v2_nfl.apply(props, v2_nfl.predict(st_all, frames["games_all"], sn_all, fut))
+            props.sort(key=lambda p: (p["role_change"] is not None, -abs(p["edge_sd"])))
+            model = "v2"
+            log(f"model v2: {n_v2} props re-projected for {len(fut)} players")
+        except Exception as e:
+            log(f"model v2 failed ({e}); keeping v1 numbers")
     kalshi_status = attach_kalshi(props, wg, "nfl", mode)
     ros = frames.get("rosters")
     espn = {} if ros is None else ros.dropna(subset=["gsis_id", "espn_id"]).drop_duplicates("gsis_id", keep="last") \
@@ -1042,7 +1061,7 @@ def main() -> None:
         "props": props,
         "defense": defense,
         "corrections": corr_info,
-        "kalshi": kalshi_status, "news": news_status, "diamonds": gems,
+        "kalshi": kalshi_status, "news": news_status, "diamonds": gems, "model": model,
     }
     (OUT / "props.json").write_text(json.dumps(payload, separators=(",", ":")))
     log(f"wrote {len(props)} props -> {OUT / 'props.json'}")
