@@ -194,7 +194,9 @@ Prompted by Anthony Gould (IND): his line jumped from his backup history to 1.5 
 - **Playoffs**: `load_frames` now keeps WC/DIV/CON/SB games (weeks 19–22), so the NFL board continues past week 18. Untested until those games exist in the schedule with lines.
 - **Live tracker** `pipeline/v2_track.py` → `results.v2` (both sports): v2 leans by tier (3–6, 6–10, 10+, and 6+) graded at the first pull (`open_p`, `open_mv` added to snapshots by `clv.with_open`) and at the last pre-game pull; flagged rows excluded. Results tab → "Model v2 — live record". Board lean labels show the v2 live record at opening prices.
 - UI: header shows "Model v2"; v2 rows show "X% over · books Y%"; default sort is biggest model lean again, v2 rows first (`sortv3` migration).
-- Requirements: `lightgbm` added. Builder still prices off the books (blend w from v1 history); revisit once v2 has a live record.
+- Requirements: `lightgbm` added.
+- **Builder on v2 (12/18)**: when `DATA.model === 'v2'`, `legPool` uses only v2 props with |gap| ≥ 6 pts (`V2_MIN_GAP`), side = the model's lean, and leg probability = books' no-vig + 0.33 × gap (`V2_TRUST`; the backtest's 10+ pt leans beat the books by ~4–5 pts, about a third of the stated gap). Old-model markets (TDs, double-doubles) are excluded. Revisit `V2_TRUST` once `results.v2` has a live record.
+- Kalshi paper trade is off by default (`PAPER=1` re-enables): settled, and its backlog check added ~14 min per NBA build.
 
 ## Open ideas
 

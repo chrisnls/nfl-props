@@ -1171,16 +1171,21 @@ function legPool(style){
   for (const p of props) {
     if (p.role_change || p.no_bet_side || isThin(p)) continue;
     if (!state.markets.has(p.market) || (state.games.size && !state.games.has(p.game))) continue;
+    const V2 = DATA.model === 'v2';
+    // with model v2 live, only its leans of 6+ points qualify (old-model markets like TDs are left out)
+    if (V2 && (!isV2(p) || Math.abs(p.edge) < V2_MIN_GAP)) continue;
     const bs = bestSide(p);
     if (bs.price == null || p.fair_over == null || (side && bs.side !== side)) continue;
-    // estimate = the book's no-vig probability, moved toward the model by the graded blend weight
+    // estimate = the books' no-vig probability moved part-way toward the model: by V2_TRUST for v2 (its 10+ point
+    // leans beat the books by about 4-5 points in the backtest, a third of the stated gap), else the graded blend weight
     const book = bs.side === 'Over' ? p.fair_over : 1 - p.fair_over;
-    const prob = book + blendW() * (bs.p - book), d = dec(bs.price), ev = prob * d - 1;
+    const prob = book + (V2 ? V2_TRUST : blendW()) * (bs.p - book), d = dec(bs.price), ev = prob * d - 1;
     if (prob < S.minP || ev < S.minEV || bs.price < S.minPrice) continue;
     out.push({p, side: bs.side, price: bs.price, venue: bs.book, prob, model: bs.p, book, ev, dec: d});
   }
   return out;
 }
+const V2_MIN_GAP = 0.06, V2_TRUST = 0.33;
 const blendW = () => (RESULTS && RESULTS.blend && RESULTS.blend.w != null) ? RESULTS.blend.w : 0.25;
 const legOf = x => ({id: x.p.id, player: x.p.player, label: x.p.label, market: x.p.market, line: x.p.line, side: x.side,
   game: x.p.game, team: x.p.team, opp: x.p.opp, home: x.p.home, price: x.price, book: x.venue, prob: x.prob});
@@ -1250,8 +1255,9 @@ function renderBuilder(results){
   el.innerHTML = `
     <div class="panel">
       <h3>Parlay builder</h3>
-      <p class="corr">Heads up: the model's weight is currently 0%, so these legs are chosen purely on prices beating the books' consensus. The same idea behind the diamonds, which are paused because those prices tended to move against us. Treat built parlays as examples, not picks, until the line-movement test on the Results tab says otherwise.</p>
-      <p class="muted small">Leg probabilities are <b>estimates that blend the book's no-vig price with the model</b> — ${Math.round(blendW() * 100)}% model, ${100 - Math.round(blendW() * 100)}% market${RESULTS && RESULTS.blend && RESULTS.blend.fitted ? `, the mix that best predicted ${RESULTS.blend.n} graded props` : ' until enough props are graded'}. The raw model is overconfident, so its own numbers would wildly overstate parlay EV. Builds only from legs that are <b>+EV at the best available price</b> on that estimate, skips flagged props, and rejects any combo the conflict checker flags (no two overs sharing one job, no inflated roles; no backup overs in Conservative). Uses the markets, games and <b>Prices</b> setting selected on the Board${KAL() ? ' — <b>pricing every leg at Kalshi</b> (fee included), using only props Kalshi lists' : ''}. Different every time you press Generate.</p>
+      ${DATA.model === 'v2' ? `<p class="muted small">Built from <b>model v2's leans of 6+ points</b> (where it disagrees with the books' odds), on the stat markets it covers. Each leg's chance is an <b>estimate</b>: the books' odds moved a third of the way toward the model, which is about how much its big leans beat the books in the backtest. Skips flagged props and any combo the conflict checker rejects (no two overs sharing one job, no inflated roles; no backup overs in Conservative). Uses the markets, games and <b>Prices</b> setting from the Board${KAL() ? ' — <b>pricing every leg at Kalshi</b> (fee included)' : ''}. Different every time you press Generate.</p>
+      <p class="corr">v2's edge showed up at the first posted price and mostly faded by game time, so build early. Parlays multiply small edges and the books' margin alike; the model has no live record yet (Results tab).</p>` : `<p class="corr">Heads up: the model's weight is currently 0%, so these legs are chosen purely on prices beating the books' consensus. The same idea behind the diamonds, which are paused because those prices tended to move against us. Treat built parlays as examples, not picks, until the line-movement test on the Results tab says otherwise.</p>
+      <p class="muted small">Leg probabilities are <b>estimates that blend the book's no-vig price with the model</b> — ${Math.round(blendW() * 100)}% model, ${100 - Math.round(blendW() * 100)}% market${RESULTS && RESULTS.blend && RESULTS.blend.fitted ? `, the mix that best predicted ${RESULTS.blend.n} graded props` : ' until enough props are graded'}. The raw model is overconfident, so its own numbers would wildly overstate parlay EV. Builds only from legs that are <b>+EV at the best available price</b> on that estimate, skips flagged props, and rejects any combo the conflict checker flags (no two overs sharing one job, no inflated roles; no backup overs in Conservative). Uses the markets, games and <b>Prices</b> setting selected on the Board${KAL() ? ' — <b>pricing every leg at Kalshi</b> (fee included), using only props Kalshi lists' : ''}. Different every time you press Generate.</p>`}
       <table class="log btable"><tr><th style="text-align:left">Style</th><th>Variations</th><th>Min legs</th><th>Max legs</th></tr>
         ${Object.keys(STYLES).map(row).join('')}</table>
       <div class="bopts">
@@ -1296,7 +1302,7 @@ function renderBuilt(results){
         <span class="num" title="est. = blended probability, legs treated as independent">${fmtOdds(r.american)} · est. ${pct(r.prob)} · EV <b class="${r.ev > 0 ? 'pos' : 'neg'}">${(r.ev * 100).toFixed(0)}%</b> · $10 pays $${(10 * r.dec).toFixed(2)}</span></div>
       ${r.legs.map(x => `<div class="pleg click" role="button" tabindex="0" data-prop="${x.p.id}" title="Open ${x.p.player}'s details"><span class="badge ${x.ev >= 0.08 ? 'won' : 'push'}" title="${rating(x.p)} · EV ${(x.ev * 100).toFixed(1)}%">${LEAN[strength(x.p)]}</span>
         <span class="pl">${x.p.player} <b>${isBin(x.p) ? `${x.p.label} — ${SIDE(x.p, x.side)}` : `${x.side} ${x.p.line} ${x.p.label}`}</b> <span class="muted">${x.p.team} ${x.p.home ? 'vs' : '@'} ${x.p.opp}</span></span>
-        <span class="num muted" title="model ${pct(x.model)} · book ${pct(x.book)} · blended ${pct(x.prob)}">${fmtOdds(x.price)} ${BOOK[x.venue] || ''} · est. ${pct(x.prob)} · EV ${(x.ev * 100).toFixed(0)}%${kalLink(legOf(x))}</span></div>`).join('')}
+        <span class="num muted" title="model ${pct(x.model)} · books ${pct(x.book)} · estimate ${pct(x.prob)}">${fmtOdds(x.price)} ${BOOK[x.venue] || ''} · est. ${pct(x.prob)} · EV ${(x.ev * 100).toFixed(0)}%${kalLink(legOf(x))}</span></div>`).join('')}
       <div class="btns" style="margin-top:8px"><button class="btn" data-use="${i}">Use this slip</button></div>
     </div>`;
   }).join('');
