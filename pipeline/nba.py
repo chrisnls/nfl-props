@@ -1076,7 +1076,9 @@ def main():
     kalshi_status = build.attach_kalshi(props, games, "nba", mode)
     news_status = build.attach_news(props, "nba", lambda p: p.get("pid"))
     paper_status = None
-    if mode != "sample" and os.environ.get("PAPER", "1") != "0":
+    # Off since 12/18: the test is settled (filled orders lose ~3%, see docs/HANDOFF.md) and checking its backlog
+    # against Kalshi's rate limit was adding ~14 minutes to every build. PAPER=1 turns it back on.
+    if mode != "sample" and os.environ.get("PAPER", "0") == "1":
         try:   # limit-order paper trade on 80-95c Kalshi rungs (pipeline/paper.py); never affects the build
             import kalshi as _k
             import paper
