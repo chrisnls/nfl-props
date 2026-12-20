@@ -229,7 +229,7 @@ def market_scores(game_ids) -> dict:
         board = json.loads((ROOT / "site" / "data" / "props.json").read_text())
     except Exception:
         return {}
-    if board.get("mode") != "live":
+    if board.get("mode") not in ("live", "cached"):
         return {}
     rows = {}
     for q in board.get("props", []):

@@ -155,7 +155,7 @@ def publish(assume_out=()):
         board = json.loads((nba.ROOT / "site" / "data" / "nba" / "props.json").read_text())
         gids = {v["game_id"] for v in teams.values()}
         lines = {}
-        for q in board.get("props", []) if board.get("mode") == "live" else []:
+        for q in board.get("props", []) if board.get("mode") in ("live", "cached") else []:
             if str(q.get("game")) in gids and q.get("line") is not None and q["market"] in ("player_points", "player_rebounds", "player_assists", "player_points_rebounds_assists"):
                 lines.setdefault(str(q["pid"]), {})[q["market"]] = q["line"]
         for x in players:
