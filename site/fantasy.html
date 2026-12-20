@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Prop Edge · FanDuel lineups</title>
+<style>
+:root{--bg:#0b0b0d;--panel:#141417;--panel2:#1b1b20;--line:#26262d;--ink:#f2efe6;--ink2:#b7b3a8;--ink3:#7d7a72;
+  --gold:#d9b25c;--gold2:#f0d184;--good:#6fcf97;--bad:#e8716f;--warn:#f2b65c;--radius:12px;
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 var(--font)}
+.wrap{max-width:1180px;margin:0 auto;padding:16px 16px 60px}
+h1{font-size:22px;margin:0}h1 b{color:var(--gold)}a{color:var(--gold2)}
+.top{display:flex;gap:14px;align-items:baseline;flex-wrap:wrap;margin-bottom:14px}.muted{color:var(--ink3)}.small{font-size:12.5px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;margin:10px 0}
+.btn{display:inline-block;background:var(--gold);color:#1a1405;font-weight:700;border-radius:10px;padding:10px 18px;text-decoration:none;border:0;font:inherit;font-weight:700;cursor:pointer}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:12px}
+.lu{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px}
+.lu h3{margin:0 0 2px;font-size:15px;display:flex;justify-content:space-between;gap:8px}.lu h3 span{font-family:var(--mono);font-weight:500;color:var(--ink2);font-size:13px}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:5px 4px;border-bottom:1px solid var(--line);text-align:right}
+td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){text-align:left}th{color:var(--ink3);font-weight:500;font-size:11px;text-transform:uppercase;letter-spacing:.05em}
+.num{font-family:var(--mono)}.slot{color:var(--ink3);font-size:11px;width:38px}.tag{font-size:10.5px;font-weight:700;padding:1px 5px;border-radius:5px;background:rgba(242,182,92,.15);color:var(--warn);margin-left:4px}
+.sec{color:var(--ink3);font-size:12px;letter-spacing:.08em;text-transform:uppercase;margin:22px 0 6px}
+.warn{color:var(--warn);font-size:13px}input{font:inherit;color:var(--ink);background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+</style>
+<div class="wrap">
+  <div class="top"><h1>Prop <b>Edge</b> · FanDuel lineups</h1><a href="./">← Props board</a><span class="muted small" id="meta">loading…</span></div>
+  <div id="app"></div>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+const money = n => '$' + n.toLocaleString();
+fetch('data/fanduel/latest.json?v=' + Date.now()).then(r => r.json()).then(D => {
+  $('#meta').textContent = `NFL · ${D.games.length} games · ${D.mode === 'gpp' ? 'tournament' : 'cash'} build · generated ${new Date(D.generated).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}`;
+  const lu = (l, i) => `<div class="lu"><h3>Lineup ${i + 1}<span>${money(l.salary)} · proj ${l.proj} · ceiling ${l.ceil}</span></h3>
+    <div class="muted small" style="margin-bottom:4px">Stack: ${l.stack}</div>
+    <table>${l.players.map(p => `<tr><td class="slot">${p.slot}</td><td>${p.name}${p.inj ? `<span class="tag">${p.inj}</span>` : ''} <span class="muted small">${p.fd_team} v ${p.opp}</span></td>
+      <td class="num">${money(p.salary)}</td><td class="num">${p.proj.toFixed(1)}</td></tr>`).join('')}</table></div>`;
+  $('#app').innerHTML = `
+    <div class="panel">
+      <a class="btn" href="data/fanduel/lineups.csv" download="fanduel-lineups.csv">Download upload file (CSV)</a>
+      <span class="muted small" style="margin-left:10px">On FanDuel's contest page: <b>Upload lineups from CSV</b> → choose this file. Check the lineups there before entering.</span>
+      <p class="muted small" style="margin:12px 0 0">Each lineup is the best legal roster the optimizer can find under the ${money(D.cap)} cap for its scoring target. Tournament builds score players on a mix of expected points and ceiling (a good-day score), pair the quarterback with at least one of his receivers, never use a quarterback or running back facing your own defense, and keep lineups different from each other (at most 6 shared players, no player in more than half). Projections come from a model trained on six seasons, averaged with each player's season average and pulled 30% toward what his salary implies. Questionable players are left out.</p>
+      <p class="warn" style="margin:8px 0 0">New and unproven: on held-out weeks the projections were only slightly better than plain season averages (clearly better for quarterbacks). There's no ownership data, so these aren't tuned to be contrarian. Check inactives about 90 minutes before kickoff: a scratched player scores zero.</p>
+    </div>
+    <div class="grid">${D.lineups.map(lu).join('')}</div>
+    <div class="sec">Exposure — how many of the ${D.lineups.length} lineups each player is in</div>
+    <div class="panel small">${D.exposure.map(e => `${e.name} <span class="muted">${e.pos} ${e.team}</span> <b>${e.n}</b>`).join(' · ')}</div>
+    <div class="sec">Player pool and projections</div>
+    <div class="panel"><input id="q" placeholder="Search player or team" style="width:260px;margin-bottom:8px">
+      <table id="pool"></table></div>`;
+  const draw = () => { const q = $('#q').value.toLowerCase();
+    $('#pool').innerHTML = '<tr><th>Pos</th><th>Player</th><th>Salary</th><th>Proj</th><th>Ceiling</th><th>Pts per $1k</th><th>Season avg</th><th>Team implied pts</th></tr>' +
+      D.pool.filter(p => !q || (p.name + ' ' + p.fd_team + ' ' + p.pos).toLowerCase().includes(q)).slice(0, 150).map(p => `<tr><td>${p.pos}</td><td>${p.name} <span class="muted small">${p.fd_team} v ${p.opp}</span></td>
+      <td class="num">${money(p.salary)}</td><td class="num">${p.proj.toFixed(1)}</td><td class="num">${p.ceil.toFixed(1)}</td><td class="num">${p.value.toFixed(2)}</td><td class="num">${p.fppg.toFixed(1)}</td><td class="num">${p.implied}</td></tr>`).join(''); };
+  $('#q').oninput = draw; draw();
+}).catch(() => { $('#app').innerHTML = '<div class="panel">No lineups built yet. Run <code>python pipeline/fanduel.py --players &lt;FanDuel players-list.csv&gt;</code>.</div>'; });
+</script>
+</html>

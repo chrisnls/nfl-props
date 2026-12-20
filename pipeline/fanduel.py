@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""
+FanDuel NFL lineup builder (full-roster classic: QB, RB, RB, WR, WR, WR, TE, FLEX, DEF; $60,000 cap).
+
+    python pipeline/fanduel.py --players <FanDuel players-list.csv> [--n 10] [--mode gpp|cash]
+
+1. Projects FanDuel points for every player on the slate with gradient-boosted models trained on 5+ seasons of
+   nflverse stats (same leak-free features as model v2: recent usage, snap/target/carry share, opponent, and the
+   game's spread and total). Two numbers per player: the expected score and a ceiling (85th percentile).
+2. Builds lineups with an exact optimizer (mixed-integer program). Tournament (gpp) lineups maximise a mix of
+   expected score and ceiling, stack the QB with at least one of his pass catchers, and are kept different from
+   each other (overlap and exposure limits). Cash lineups just maximise the expected score.
+3. Writes site/data/fanduel/<slate>.json (shown on site/fantasy.html) and an upload CSV for FanDuel.
+
+FanDuel scoring: 0.04/pass yd, 4/pass TD, -1/INT, 0.1/rush or rec yd, 6/TD, 0.5/reception, -2/fumble lost,
+2/two-point conversion. Defense: 1/sack, 2/INT, 2/fumble recovery, 6/TD, 2/safety, 2/blocked kick, plus points allowed.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import datetime as dt
+import json
+import math
+import re
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+import build
+import v2_nfl
+from build import NFLVERSE, SEASON, download, log
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "site" / "data" / "fanduel"
+CAP = 60000
+TEAM_FIX = {"JAC": "JAX", "LAR": "LA"}            # FanDuel -> nflverse
+SLOTS = ["QB", "RB", "RB", "WR", "WR", "WR", "TE", "FLEX", "DEF"]
+OUT_TAGS = {"O", "IR", "D", "NA"}
+MAX_PER_TEAM = 4
+PARAMS = dict(learning_rate=0.04, num_leaves=15, min_data_in_leaf=60, feature_fraction=0.7, bagging_fraction=0.8,
+              bagging_freq=1, lambda_l2=2.0, verbose=-1, seed=7)
+ROUNDS = 350
+CEIL_Q = 0.85
+SALARY_WEIGHT = 0.3
+
+
+def fd_points(s: pd.DataFrame) -> pd.Series:
+    z = lambda c: s[c].fillna(0) if c in s else 0
+    return (0.04 * z("passing_yards") + 4 * z("passing_tds") - z("passing_interceptions")
+            + 0.1 * z("rushing_yards") + 6 * z("rushing_tds") + 0.1 * z("receiving_yards") + 6 * z("receiving_tds")
+            + 0.5 * z("receptions") - 2 * (z("sack_fumbles_lost") + z("rushing_fumbles_lost") + z("receiving_fumbles_lost"))
+            + 2 * (z("passing_2pt_conversions") + z("rushing_2pt_conversions") + z("receiving_2pt_conversions"))
+            + 6 * z("special_teams_tds"))
+
+
+def pa_points(pa: float) -> float:
+    return 10 if pa == 0 else 7 if pa <= 6 else 4 if pa <= 13 else 1 if pa <= 20 else 0 if pa <= 27 else -1 if pa <= 34 else -4
+
+
+def load():
+    yrs = range(SEASON - 5, SEASON + 1)
+    stats = pd.concat([pd.read_csv(download(f"stats_{y}" if y != SEASON else "stats", f"{NFLVERSE}/stats_player/stats_player_week_{y}.csv",
+                                            24 * 30 if y != SEASON else 6), low_memory=False) for y in yrs], ignore_index=True)
+    snaps = pd.concat([pd.read_csv(download(f"snaps_{y}" if y != SEASON else "snaps", f"{NFLVERSE}/snap_counts/snap_counts_{y}.csv",
+                                            24 * 30 if y != SEASON else 6), low_memory=False) for y in yrs], ignore_index=True)
+    games = pd.read_csv(download("games", build.SOURCES["games"]), low_memory=False)
+    return stats, snaps, games
+
+
+def read_players(path: Path) -> list[dict]:
+    rows = []
+    for r in csv.DictReader(open(path, encoding="utf-8-sig")):
+        team = TEAM_FIX.get(r["Team"], r["Team"])
+        opp = TEAM_FIX.get(r["Opponent"], r["Opponent"])
+        rows.append({"id": r["Id"], "pos": "DEF" if r["Position"] == "D" else r["Position"], "name": r["Nickname"], "team": team, "opp": opp,
+                     "fd_team": r["Team"], "salary": int(r["Salary"]), "fppg": float(r["FPPG"] or 0), "played": int(r["Played"] or 0),
+                     "inj": r.get("Injury Indicator") or "", "inj_note": r.get("Injury Details") or ""})
+    return rows
+
+
+def slate_games(players, games):
+    """Map each slate team to its nflverse game row (the next unplayed game between the two teams)."""
+    g = games[(games.season == SEASON) & games.home_score.isna()]
+    out = {}
+    for p in players:
+        if p["team"] in out:
+            continue
+        m = g[((g.home_team == p["team"]) & (g.away_team == p["opp"])) | ((g.home_team == p["opp"]) & (g.away_team == p["team"]))]
+        if len(m):
+            out[p["team"]] = m.sort_values("week").iloc[0]
+    return out
+
+
+def project_offense(stats, snaps, games, players, tg):
+    import lightgbm as lgb
+    st = stats.copy()
+    st["fd"] = fd_points(st)
+    off = st[st.position.isin(["QB", "RB", "WR", "TE"])]
+    # match FanDuel names to nflverse ids: name + position, preferring this season's team
+    cur = off[off.season == SEASON].sort_values("week").groupby("player_id").agg(name=("player_display_name", "last"), pos=("position", "last"), team=("team", "last"))
+    allp = off.sort_values(["season", "week"]).groupby("player_id").agg(name=("player_display_name", "last"), pos=("position", "last"), team=("team", "last"))
+    idx = {}
+    for src in (allp, cur):                       # current season overrides older rows
+        for pid, r in src.iterrows():
+            idx.setdefault((v2_nfl._norm(r["name"]), r["pos"]), {})[pid] = r["team"]
+    future, unmatched = [], []
+    for p in players:
+        if p["pos"] == "DEF" or p["team"] not in tg:
+            continue
+        c = idx.get((v2_nfl._norm(p["name"]), p["pos"])) or {}
+        pid = next((k for k, t in c.items() if t == p["team"]), None) or (next(iter(c)) if len(c) == 1 else None)
+        if pid is None:
+            if p["salary"] >= 5000 and p["inj"] not in OUT_TAGS:
+                unmatched.append(f"{p['name']} ({p['pos']} {p['team']} ${p['salary']})")
+            continue
+        p["pid"] = pid
+        gm = tg[p["team"]]
+        future.append({"player_id": pid, "name": p["name"], "position": p["pos"], "team": p["team"], "opp": p["opp"],
+                       "season": SEASON, "week": int(gm.week), "game_id": gm.game_id})
+    if unmatched:
+        log(f"fanduel: no stats match (rookies with no games / name mismatch), left out: {[u for u in unmatched if " QB " not in u][:25]} + {sum(" QB " in u for u in unmatched)} backup QBs")
+    s = v2_nfl.features(st, games, snaps, future)
+    s = s.merge(st[["player_id", "game_id", "fd"]].drop_duplicates(["player_id", "game_id"]), on=["player_id", "game_id"], how="left")
+    s = s.sort_values(["player_id", "key"]).reset_index(drop=True)
+    gp = s.groupby("player_id")
+    s["e2_fd"] = gp.fd.transform(lambda v: v.shift().ewm(halflife=2, min_periods=1).mean())
+    s["e6_fd"] = gp.fd.transform(lambda v: v.shift().ewm(halflife=6, min_periods=1).mean())
+    s["szn_fd"] = s.groupby(["player_id", "season"]).fd.transform(lambda v: v.shift().expanding().mean())
+    s["max8_fd"] = gp.fd.transform(lambda v: v.shift().rolling(8, min_periods=2).max())
+    cols = list(dict.fromkeys(v2_nfl.feature_cols(s) + ["e2_fd", "e6_fd", "szn_fd", "max8_fd"]))
+    tr = s[(~s.future) & (s.career_g >= v2_nfl.MIN_CAREER_G) & s.fd.notna()]
+    te = s[s.future]
+    proj = {}
+    for pos in ("QB", "RB", "WR", "TE"):
+        a, b = tr[tr.position == pos], te[te.position == pos]
+        if pos == "QB":
+            a = a[(a.e6_attempts.fillna(0) >= 8) & (a.attempts >= 15)]        # starters' games (see v2_nfl)
+        if not len(b):
+            continue
+        mean = lgb.train({**PARAMS, "objective": "regression"}, lgb.Dataset(a[cols], a.fd), ROUNDS).predict(b[cols])
+        ceil = lgb.train({**PARAMS, "objective": "quantile", "alpha": CEIL_Q}, lgb.Dataset(a[cols], a.fd), ROUNDS).predict(b[cols])
+        for pid, m, c, g_, snap, e6 in zip(b.player_id, mean, ceil, b.career_g, b.e2_snap_pct, b.e6_attempts):
+            ok = g_ >= v2_nfl.MIN_CAREER_G and not (pos == "QB" and (e6 if e6 == e6 else 0) < 8)   # backup QBs: no projection
+            proj[pid] = (max(0.0, float(m)), max(float(m), float(c)), None if snap != snap else float(snap)) if ok else (0.0, 0.0, None)
+    return proj, (s, cols)
+
+
+def project_defense(stats, games, players, tg):
+    """Team defense: FanDuel points from sacks/turnovers/TDs + points allowed, explained by the opponent's implied
+    points and both teams' recent defensive scoring. Small linear model."""
+    d = stats.groupby(["season", "week", "game_id", "team"], as_index=False).agg(
+        sacks=("def_sacks", "sum"), ints=("def_interceptions", "sum"), fr=("fumble_recovery_opp", "sum"), tds=("def_tds", "sum"),
+        saf=("def_safeties", "sum"), st=("special_teams_tds", "sum"),
+        blk=("def_punt_blocks", "sum"), blk2=("def_fg_blocks", "sum"), blk3=("def_pat_blocks", "sum"))
+    g = games[["game_id", "home_team", "away_team", "home_score", "away_score", "spread_line", "total_line"]]
+    d = d.merge(g, on="game_id", how="inner")
+    home = d.team == d.home_team
+    d["opp"] = np.where(home, d.away_team, d.home_team)
+    d["pa"] = np.where(home, d.away_score, d.home_score)
+    sp = np.where(home, d.spread_line, -d.spread_line)
+    d["opp_implied"] = (d.total_line - sp) / 2
+    d["fd"] = d.sacks + 2 * d.ints + 2 * d.fr + 6 * (d.tds + d.st) + 2 * d.saf + 2 * (d.blk + d.blk2 + d.blk3) + d.pa.map(pa_points)
+    d["key"] = d.season * 100 + d.week
+    d = d.dropna(subset=["pa", "opp_implied"]).sort_values("key")
+    ew = lambda v: v.shift().ewm(halflife=5, min_periods=1).mean()
+    d["own"] = d.groupby("team").fd.transform(ew)
+    d["opp_gives"] = d.groupby("opp").fd.transform(ew)          # how many points defenses score against this offense
+    t = d.dropna(subset=["own", "opp_gives"])
+    X = np.c_[np.ones(len(t)), t.opp_implied, t.own, t.opp_gives]
+    beta, *_ = np.linalg.lstsq(X, t.fd.values, rcond=None)
+    sd = float(np.std(t.fd.values - X @ beta))
+    last_own = d.groupby("team").fd.apply(lambda v: v.ewm(halflife=5, min_periods=1).mean().iloc[-1])
+    last_gives = d.groupby("opp").fd.apply(lambda v: v.ewm(halflife=5, min_periods=1).mean().iloc[-1])
+    out = {}
+    for p in players:
+        if p["pos"] != "DEF" or p["team"] not in tg:
+            continue
+        gm = tg[p["team"]]
+        is_home = gm.home_team == p["team"]
+        if pd.isna(gm.total_line) or pd.isna(gm.spread_line):
+            continue
+        opp_imp = (gm.total_line - (gm.spread_line if is_home else -gm.spread_line)) / 2
+        m = float(beta @ np.array([1, opp_imp, last_own.get(p["team"], t.fd.mean()), last_gives.get(p["opp"], t.fd.mean())]))
+        out[p["team"]] = (max(0.0, m), max(0.0, m) + 1.04 * sd)      # 85th percentile of a normal
+    log(f"fanduel: defense model beta={np.round(beta, 3).tolist()} resid sd={sd:.1f}")
+    return out
+
+
+def optimize(pool, score, prev, banned, stack=1, bring_back=False, max_overlap=6, te_flex=False):
+    """One lineup maximising `score` (array aligned with pool). Returns indices or None."""
+    from scipy.optimize import Bounds, LinearConstraint, milp
+    n = len(pool)
+    pos = np.array([p["pos"] for p in pool])
+    team = np.array([p["team"] for p in pool])
+    opp = np.array([p["opp"] for p in pool])
+    A, lo, hi = [], [], []
+
+    def con(vec, a, b):
+        A.append(vec); lo.append(a); hi.append(b)
+    con(np.array([p["salary"] for p in pool], float), 0, CAP)
+    for ps, a, b in (("QB", 1, 1), ("RB", 2, 3), ("WR", 3, 4), ("TE", 1, 2 if te_flex else 1), ("DEF", 1, 1)):
+        con((pos == ps).astype(float), a, b)
+    con(np.ones(n), 9, 9)
+    for t in set(team):
+        con((team == t).astype(float), 0, MAX_PER_TEAM)
+        qb = ((team == t) & (pos == "QB")).astype(float)
+        if qb.sum():
+            catchers = ((team == t) & np.isin(pos, ["WR", "TE"])).astype(float)
+            con(catchers - stack * qb, 0, np.inf)                                   # QB needs `stack` of his pass catchers
+            if bring_back:
+                con(((opp == t) & np.isin(pos, ["WR", "TE", "RB"])).astype(float) - qb, 0, np.inf)   # and one opponent
+        dst = ((team == t) & (pos == "DEF")).astype(float)
+        if dst.sum():                                                               # no QB or RB facing your own defense
+            con(dst + ((opp == t) & np.isin(pos, ["QB", "RB"])).astype(float) / 3, 0, 1.0)
+    for lu in prev:
+        v = np.zeros(n); v[list(lu)] = 1
+        con(v, 0, max_overlap)
+    ub = np.ones(n); ub[list(banned)] = 0
+    res = milp(-np.asarray(score, float), constraints=LinearConstraint(np.array(A), lo, hi), integrality=np.ones(n), bounds=Bounds(0, ub),
+               options={"time_limit": 30})
+    if res.x is None:
+        return None
+    return [i for i in range(n) if res.x[i] > 0.5]
+
+
+def arrange(pool, idx, kick):
+    """Fill FanDuel's slots. FLEX gets the latest-starting RB/WR/TE (keeps late-swap options open)."""
+    by = {ps: sorted([i for i in idx if pool[i]["pos"] == ps], key=lambda i: -pool[i]["salary"]) for ps in ("QB", "RB", "WR", "TE", "DEF")}
+    need = {"RB": 2, "WR": 3, "TE": 1}
+    extra = next(ps for ps in need if len(by[ps]) > need[ps])
+    cand = by[extra]
+    flex = max(cand, key=lambda i: (kick.get(pool[i]["team"], ""), -pool[i]["salary"]))
+    by[extra] = [i for i in cand if i != flex]
+    return by["QB"] + by["RB"] + by["WR"] + by["TE"] + [flex] + by["DEF"]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--players", required=True)
+    ap.add_argument("--n", type=int, default=10)
+    ap.add_argument("--mode", choices=["gpp", "cash"], default="gpp")
+    ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--allow-questionable", action="store_true", help="keep players tagged Q in the pool (a late scratch scores zero)")
+    args = ap.parse_args()
+    players = read_players(Path(args.players))
+    stats, snaps, games = load()
+    tg = slate_games(players, games)
+    log(f"fanduel: {len(players)} players, {len(tg) // 2} games, week {int(next(iter(tg.values())).week)}")
+    proj, _ = project_offense(stats, snaps, games, players, tg)
+    dproj = project_defense(stats, games, players, tg)
+    kick = {t: f"{g_.gameday} {g_.gametime}" for t, g_ in tg.items()}
+    pool = []
+    for p in players:
+        m, c, snap = dproj.get(p["team"], (0, 0)) + (None,) if p["pos"] == "DEF" else proj.get(p.get("pid"), (0, 0, None))
+        if p["inj"] in OUT_TAGS or m <= 0 or (p["inj"] == "Q" and not args.allow_questionable):
+            continue
+        gm = tg[p["team"]]
+        home = gm.home_team == p["team"]
+        imp = (gm.total_line + (gm.spread_line if home else -gm.spread_line)) / 2
+        pool.append({**p, "proj": round(m, 2), "ceil": round(c, 2), "snap": None if snap is None else round(snap * 100),
+                     "value": round(m / p["salary"] * 1000, 2), "implied": round(float(imp), 1), "kick": kick[p["team"]]})
+    # RB/WR/TE: average the model with the player's season average. On held-out weeks 9-14 the model alone was no
+    # better than the season average at these positions (and worse at TE), and two comparable estimates average well.
+    for p in pool:
+        if p["pos"] in ("RB", "WR", "TE") and p["played"] >= 4 and p["proj"] > 0:
+            ratio = p["ceil"] / p["proj"]
+            p["proj"] = round(0.5 * p["proj"] + 0.5 * p["fppg"], 2)
+            p["ceil"] = round(p["proj"] * ratio, 2)
+    # one QB per team: the starter is the highest-priced healthy QB (FanDuel prices backups at the minimum);
+    # ties go to the one with more production this season
+    best = {}
+    for p in pool:
+        if p["pos"] == "QB":
+            k = (p["salary"], p["fppg"] * p["played"])
+            if p["team"] not in best or k > best[p["team"]][0]:
+                best[p["team"]] = (k, p["id"])
+    pool = [p for p in pool if p["pos"] != "QB" or best[p["team"]][1] == p["id"]]
+    # pull each projection 30% toward what its salary implies at that position on this slate: FanDuel's price
+    # knows this week's role (a backup starting, a player returning), and it damps the model's outliers
+    for ps in ("QB", "RB", "WR", "TE", "DEF"):
+        grp = [p for p in pool if p["pos"] == ps]
+        if len(grp) >= 5:
+            b1, b0 = np.polyfit([p["salary"] for p in grp], [p["proj"] for p in grp], 1)
+            for p in grp:
+                fit = max(0.0, b0 + b1 * p["salary"])
+                ratio = (p["ceil"] / p["proj"]) if p["proj"] > 0 else 1.0
+                p["model"] = p["proj"]
+                p["proj"] = round((1 - SALARY_WEIGHT) * p["proj"] + SALARY_WEIGHT * fit, 2)
+                p["ceil"] = round(p["proj"] * ratio, 2)
+                p["value"] = round(p["proj"] / p["salary"] * 1000, 2)
+    # trim: nobody under 1 point per $1,000 except defenses (keeps the solver fast and the pool sane)
+    pool = [p for p in pool if p["pos"] == "DEF" or (p["proj"] >= 3 and p["value"] >= 0.9)]
+    log(f"fanduel: pool {len(pool)} ({ {ps: sum(p['pos'] == ps for p in pool) for ps in ('QB', 'RB', 'WR', 'TE', 'DEF')} })")
+    rng = np.random.default_rng(args.seed)
+    mean = np.array([p["proj"] for p in pool]); ceil = np.array([p["ceil"] for p in pool])
+    lineups, prev, counts = [], [], np.zeros(len(pool), int)
+    max_exp = {"QB": max(2, math.ceil(args.n * 0.3)), "DEF": max(2, math.ceil(args.n * 0.4))}
+    for k in range(args.n):
+        if args.mode == "cash":
+            score, stack, bb = mean.copy(), 0, False
+        else:
+            # tournament score: half expected, half ceiling, plus a little noise from lineup 2 on so they differ
+            score = 0.5 * mean + 0.5 * ceil
+            if k:
+                score = score * rng.normal(1.0, 0.07, len(pool))
+            stack, bb = (2 if k % 2 else 1), (k % 3 == 2)
+        banned = {i for i in range(len(pool)) if counts[i] >= max_exp.get(pool[i]["pos"], max(2, math.ceil(args.n * 0.5)))} if args.n > 1 else set()
+        idx = optimize(pool, score, prev, banned, stack, bb, te_flex=args.mode == "cash")
+        if idx is None:
+            log(f"fanduel: lineup {k + 1} infeasible with these limits; stopping"); break
+        prev.append(idx); counts[idx] += 1
+        order = arrange(pool, idx, {p["team"]: p["kick"] for p in pool})
+        qb = next(pool[i] for i in idx if pool[i]["pos"] == "QB")
+        st_ = [pool[i]["name"] for i in idx if pool[i]["team"] == qb["team"] and pool[i]["pos"] in ("WR", "TE")]
+        back = [pool[i]["name"] for i in idx if pool[i]["team"] == qb["opp"] and pool[i]["pos"] != "DEF"]
+        lineups.append({"players": [{**{f: pool[i][f] for f in ("id", "name", "pos", "fd_team", "opp", "salary", "proj", "ceil", "inj", "kick")}, "slot": sl}
+                                    for sl, i in zip(SLOTS, order)],
+                        "salary": int(sum(pool[i]["salary"] for i in idx)), "proj": round(float(mean[idx].sum()), 1),
+                        "ceil": round(float(ceil[idx].sum()), 1),
+                        "stack": f"{qb['name']} + {', '.join(st_)}" + (f" · bring-back {', '.join(back)}" if back else "")})
+    slate = Path(args.players).stem.split("-players-list")[0][-40:]
+    slate = re.sub(r"[^A-Za-z0-9_-]", "_", slate)
+    OUT.mkdir(parents=True, exist_ok=True)
+    exposure = sorted(({"name": pool[i]["name"], "pos": pool[i]["pos"], "team": pool[i]["fd_team"], "n": int(counts[i])} for i in range(len(pool)) if counts[i]),
+                      key=lambda x: -x["n"])
+    payload = {"sport": "nfl", "site": "fanduel", "slate": slate, "mode": args.mode, "cap": CAP, "generated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="minutes"),
+               "games": sorted({f"{p['fd_team']} vs {p['opp']}" for p in pool if tg[p["team"]].home_team == p["team"]}),
+               "lineups": lineups, "exposure": exposure,
+               "pool": sorted(({f: p[f] for f in ("name", "pos", "fd_team", "opp", "salary", "proj", "ceil", "value", "implied", "inj", "snap", "fppg")} for p in pool),
+                              key=lambda p: -p["proj"])}
+    (OUT / "latest.json").write_text(json.dumps(payload, separators=(",", ":")))
+    with open(OUT / "lineups.csv", "w", newline="") as fh:
+        w = csv.writer(fh); w.writerow(SLOTS)
+        for lu in lineups:
+            w.writerow([p["id"] for p in lu["players"]])
+    for i, lu in enumerate(lineups, 1):
+        log(f"#{i} ${lu['salary']} proj {lu['proj']} ceil {lu['ceil']} | " + ", ".join(f"{p['slot']} {p['name']}" for p in lu["players"]))
+    log(f"fanduel: wrote {len(lineups)} lineups -> {OUT / 'latest.json'} and lineups.csv")
+
+
+if __name__ == "__main__":
+    main()

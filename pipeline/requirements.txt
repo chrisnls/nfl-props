@@ -1,3 +1,4 @@
 pandas>=2.2
 requests>=2.31
 lightgbm>=4.3
+scipy>=1.11

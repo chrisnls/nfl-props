@@ -198,6 +198,13 @@ Prompted by Anthony Gould (IND): his line jumped from his backup history to 1.5 
 - **Builder on v2 (12/18)**: when `DATA.model === 'v2'`, `legPool` uses only v2 props with |gap| ≥ 6 pts (`V2_MIN_GAP`), side = the model's lean, and leg probability = books' no-vig + 0.33 × gap (`V2_TRUST`; the backtest's 10+ pt leans beat the books by ~4–5 pts, about a third of the stated gap). Old-model markets (TDs, double-doubles) are excluded. Revisit `V2_TRUST` once `results.v2` has a live record.
 - Kalshi paper trade is off by default (`PAPER=1` re-enables): settled, and its backlog check added ~14 min per NBA build.
 
+### FanDuel NFL lineup builder (12/20)
+- `pipeline/fanduel.py --players <FanDuel players-list.csv> [--n 10] [--mode gpp|cash] [--allow-questionable]`. Classic roster (QB, RB×2, WR×3, TE, FLEX, DEF), $60,000 cap, max 4 per team. Slate files live in `pipeline/fanduel_slates/`; output `site/data/fanduel/latest.json` + `lineups.csv` (FanDuel upload format: slot header, player Ids), shown at `site/fantasy.html` (linked as "Fantasy" in the header).
+- Projections: LightGBM mean + 85th-percentile ("ceiling") of FanDuel points per position on `v2_nfl.features` plus fantasy-point history. Then (a) RB/WR/TE averaged 50/50 with season FPPG, (b) one QB per team = the highest-priced healthy QB, (c) every projection pulled 30% toward the slate's salary trend at its position (`SALARY_WEIGHT`). Defense: linear model on opponent implied points + both teams' recent defensive scoring (resid sd 5.3).
+- Held-out weeks 9–14 (players averaging 5+): QB MAE 5.92 vs 6.79 for the season average (corr .33 vs .17); RB 5.79 vs 5.87; WR 5.05 vs 5.22; TE 4.32 vs 4.10 (worse, hence the FPPG blend). The modeled ceiling was exceeded 13–19% of the time (target 15%).
+- Optimizer: `scipy.optimize.milp`. GPP score = 0.5·mean + 0.5·ceiling, ×N(1, 0.07) noise after lineup 1; QB stacked with 1 (odd lineups: 2) of his WR/TE; every third lineup adds an opposing skill player; no QB/RB against your DEF; TE not in FLEX; ≤ 6 shared players between lineups; exposure caps 50% (QB 30%, DEF 40%). FLEX slot gets the latest-kickoff player. Q-tagged players are excluded by default.
+- Not done: ownership projections, a live inactives check, upload of the salary file from the browser (needs a backend or in-browser optimizer), single-game contests, NBA. No lineup-level backtest (no historical salaries).
+
 ## Open ideas
 
 - **Closing-line value.** Grading is in place (above). Next: snapshot the last pre-kickoff line separately from the first pull, to measure whether the model beats the closing line, the best early signal of a real edge.
