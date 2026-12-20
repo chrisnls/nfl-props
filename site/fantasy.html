@@ -55,6 +55,7 @@ input[type=number]{width:74px}input[type=checkbox]{accent-color:var(--gold);widt
           <label>Lineups <input type="number" id="nLu" min="1" max="50" value="10"></label>
           <label>Contest type <select id="mode"><option value="gpp">Tournament (upside, contrarian)</option><option value="cash">Cash game (highest projection)</option></select></label>
           <label><input type="checkbox" id="allowQ"> Include questionable players</label>
+          <label>Each click <select id="mix" title="The top lineup is always the highest-scoring one. A new mix nudges every projection by a few percent (they're uncertain by far more than that) so the other lineups come out different each time."><option value="fresh">builds a new mix</option><option value="same">builds the same lineups</option></select></label>
         </div>
         <div class="opts"><div class="pickwrap"><span class="plabel">Exclude players</span><div class="pick" id="exclude" data-ph="search a player to leave out"></div></div>
           <div class="pickwrap"><span class="plabel">Must include</span><div class="pick" id="lock" data-ph="search a player to put in every lineup"></div></div></div>
@@ -385,7 +386,7 @@ $('#go').onclick = async () => {
     if (n < (SINGLE ? 6 : NBA ? 14 : 12)) { status.textContent = `Only ${n} players have projections for the selected games, not enough to build a lineup.`; return; }
     const must = opts.lock.map(nm => pool.findIndex(p => norm(p.name) === norm(nm))).filter(i => i >= 0);
     const missing = opts.lock.filter(nm => !pool.some(p => norm(p.name) === norm(nm)));
-    const R = rng(7), mean = pool.map(p => p.proj), ceil = pool.map(p => p.ceil), gpp = opts.mode === 'gpp';
+    const fresh = $('#mix').value === 'fresh', R = rng(7), RL = rng(fresh ? (Date.now() ^ (Math.random() * 2 ** 31)) : 7), mean = pool.map(p => p.proj), ceil = pool.map(p => p.ceil), gpp = opts.mode === 'gpp';
     // ownership: simulate the field
     let own = null, ownMvp = null, fieldAvg = null;
     if (gpp) {
@@ -406,7 +407,7 @@ $('#go').onclick = async () => {
     const cap = pos => SINGLE ? Math.max(2, Math.ceil(opts.n * 0.7)) : NBA ? Math.max(2, Math.ceil(opts.n * 0.5)) : pos === 'QB' ? Math.max(2, Math.ceil(opts.n * 0.3)) : pos === 'DEF' ? Math.max(2, Math.ceil(opts.n * 0.4)) : Math.max(2, Math.ceil(opts.n * 0.5));
     for (let k = 0; k < opts.n; k++) {
       status.textContent = `Building lineup ${k + 1} of ${opts.n}…`; await tick();
-      const noise = pool.map(() => (gpp && k) ? R.normal(1, 0.07) : 1);
+      const noise = pool.map(() => !k ? 1 : fresh ? RL.normal(1, gpp ? 0.10 : 0.05) : gpp ? RL.normal(1, 0.07) : 1);
       const banned = new Set(opts.n > 1 ? pool.map((p, i) => (counts[i] >= cap(p.pos) && !must.includes(i)) ? i : -1).filter(i => i >= 0) : []);
       let idx, mvp = null, slotPos = null;
       if (NBA) {
