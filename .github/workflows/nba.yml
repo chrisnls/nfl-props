@@ -10,7 +10,7 @@ on:
   schedule:
     # Hourly, 8am-9pm CT (UTC-6). GitHub's scheduler is best-effort (runs arrive hours late or get dropped),
     # so instead of a few exact times every run checks whether a live pull is due (nba.py --lines auto):
-    # no lines yet for the slate, lines 8h+ old, or a tip within 2h and lines 90+ min old. Most runs are free.
+    # no lines yet for the slate, lines 8h+ old, a tip within 2h and lines 90+ min old, or the slate's first tip about 2.5h / 45 min away with no pull since. Most runs are free.
     - cron: "17 14-23 * * *"
     - cron: "17 0-3 * * *"
 permissions:

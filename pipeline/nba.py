@@ -751,6 +751,7 @@ def inj_of(pid, name, team, injuries):
 AUTO_STALE_H = 8        # refresh lines at least this often
 AUTO_WINDOW_H = 2.0     # ...and once more shortly before the first tip still to come
 AUTO_MIN_AGE_H = 1.5
+AUTO_LOCK_MARKS_H = (2.5, 0.75)     # extra pulls before the slate's FIRST tip (fantasy lock): ~2.5h and ~45 min out, when late scratches are in
 
 
 def auto_mode(date, games) -> str:
@@ -763,6 +764,12 @@ def auto_mode(date, games) -> str:
     tips = [dt.datetime.fromisoformat(g["start_utc"]) for g in games if not g["played"]]
     nxt = min((t for t in tips if t > now), default=None)
     soon = nxt is not None and (nxt - now).total_seconds() / 3600 <= AUTO_WINDOW_H
+    allt = [dt.datetime.fromisoformat(g["start_utc"]) for g in games]
+    first = min(allt, default=None)
+    mark = build.checkpoint_due(now, first, dt.datetime.fromisoformat(c[2]), AUTO_LOCK_MARKS_H) if first and first > now else None
+    if mark:
+        log(f"nba auto: first tip is under {mark}h away with no pull since -> live")
+        return "live"
     if age >= AUTO_STALE_H or (soon and age >= AUTO_MIN_AGE_H):
         log(f"nba auto: lines are {age:.1f}h old{' and a tip is under ' + str(AUTO_WINDOW_H) + 'h away' if soon else ''} -> live")
         return "live"

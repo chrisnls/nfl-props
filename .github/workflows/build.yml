@@ -10,7 +10,7 @@ on:
   schedule:
     # Hourly, 7am-9pm CT (UTC-6). GitHub's scheduler is best-effort (week 10: 3 of 11 scheduled runs started,
     # each 4-6h late), so every run checks whether a live pull is due (build.py --lines auto): no lines yet for
-    # the week, lines 24h+ old, or a kickoff within 2h and lines 90+ min old. Most runs are free rebuilds that
+    # the week, lines 24h+ old, or a kickoff about 2.5h / 75 min away with no pull since (two pre-lock pulls per window). Most runs are free rebuilds that
     # still refresh stats, injuries and grading.
     - cron: "7 13-23 * * *"
     - cron: "7 0-3 * * *"

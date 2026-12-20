@@ -927,8 +927,20 @@ def load_corrections() -> tuple[dict, dict]:
 # Scheduled runs fire hourly (GitHub's scheduler is best-effort -- in week 10 it started 3 of 11 scheduled
 # runs, each 4-6h late), and each run decides whether a live pull is due; most runs are free rebuilds.
 AUTO_STALE_H = 24       # refresh lines at least daily
-AUTO_WINDOW_H = 2.0     # ...and shortly before each kickoff window (inactives ~90 min before)
-AUTO_MIN_AGE_H = 1.5
+# ...and twice before each kickoff window: once about 2.5h out (early enough to build fantasy lineups and bets from
+# fresh lines) and once about 75 min out (inactives are announced 90 min before kickoff, so this one has them).
+AUTO_MARKS_H = (2.5, 1.25)
+
+
+def checkpoint_due(now, nxt, fetched, marks) -> float | None:
+    """The mark (hours before `nxt`) that has been passed without a pull since, else None."""
+    if nxt is None:
+        return None
+    for m in sorted(marks):
+        edge = nxt - dt.timedelta(hours=m)
+        if now >= edge and fetched < edge:
+            return m
+    return None
 
 
 def auto_mode(week: int, wg: list[dict]) -> str:
@@ -939,9 +951,9 @@ def auto_mode(week: int, wg: list[dict]) -> str:
         return "live"
     age = (now - dt.datetime.fromisoformat(c[2])).total_seconds() / 3600
     nxt = min((kickoff_utc(g["kickoff"]) for g in wg if not g["played"] and kickoff_utc(g["kickoff"]) > now), default=None)
-    soon = nxt is not None and (nxt - now).total_seconds() / 3600 <= AUTO_WINDOW_H
-    if age >= AUTO_STALE_H or (soon and age >= AUTO_MIN_AGE_H):
-        log(f"auto: lines are {age:.1f}h old{' and a kickoff is under ' + str(AUTO_WINDOW_H) + 'h away' if soon else ''} -> live")
+    mark = checkpoint_due(now, nxt, dt.datetime.fromisoformat(c[2]), AUTO_MARKS_H)
+    if age >= AUTO_STALE_H or mark:
+        log(f"auto: lines are {age:.1f}h old{f' and a kickoff is under {mark}h away with no pull since' if mark else ''} -> live")
         return "live"
     log(f"auto: lines are {age:.1f}h old -> cached (free)")
     return "cached"
