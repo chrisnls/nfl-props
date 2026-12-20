@@ -84,6 +84,35 @@ def read_players(path: Path) -> list[dict]:
     return rows
 
 
+def apply_roster_status(players: list[dict]) -> list[str]:
+    """FanDuel's file only tags injuries it knows about. A player on the practice squad, on a reserve list, cut, or
+    made inactive can still appear untagged at the minimum salary. Check every player against the NFL's weekly
+    roster and treat anyone who isn't on the active roster as unavailable (tag NA). Returns who was caught."""
+    try:
+        ros = pd.read_csv(download("rosters", build.SOURCES["rosters"], 1), low_memory=False)
+    except Exception as e:
+        log(f"fanduel: roster check unavailable ({e})")
+        return []
+    ros = ros[ros.full_name.notna()].sort_values("week")
+    latest = ros.groupby("team").week.max()
+    last = ros.groupby(["full_name", "team"]).last().reset_index()
+    status = {}
+    for r in last.itertuples():
+        st = r.status if r.week >= latest.get(r.team, 0) else "OFF"       # not on his team's latest roster at all
+        status[(v2_nfl._norm(r.full_name), r.team, r.position)] = st
+    caught = []
+    for p in players:
+        if p["pos"] in ("DEF",) or p["inj"] in OUT_TAGS:
+            continue
+        st = status.get((v2_nfl._norm(p["name"]), p["team"], p["pos"]))
+        if st is not None and st != "ACT":
+            p["inj"], p["inj_note"] = "NA", {"DEV": "practice squad", "RES": "reserve list", "INA": "inactive", "CUT": "released", "OFF": "not on the roster"}.get(st, st)
+            caught.append(f"{p['name']} ({p['pos']} {p['team']} ${p['salary']}: {p['inj_note']})")
+    if caught:
+        log(f"fanduel: not on the active roster, excluded although FanDuel doesn't tag them: {caught[:40]}")
+    return caught
+
+
 def slate_games(players, games):
     """Map each slate team to its nflverse game row (the next unplayed game between the two teams)."""
     g = games[(games.season == SEASON) & games.home_score.isna()]
@@ -476,6 +505,7 @@ def main():
         import fanduel_single
         return fanduel_single.build(args, players)
     stats, snaps, games = load()
+    apply_roster_status(players)
     tg = slate_games(players, games)
     log(f"fanduel: {len(players)} players, {len(tg) // 2} games, week {int(next(iter(tg.values())).week)}")
     proj, _ = project_offense(stats, snaps, games, players, tg)

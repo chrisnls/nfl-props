@@ -66,6 +66,7 @@ def optimize(pool, flex_score, mvp_score, prev, banned, mvp_banned=()):
 
 def build(args, players):
     stats, snaps, games = F.load()
+    F.apply_roster_status(players)
     tg = F.slate_games(players, games)
     if not tg:
         raise SystemExit("fanduel single: couldn't find this game on the schedule (already played?)")
