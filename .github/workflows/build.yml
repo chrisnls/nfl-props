@@ -51,12 +51,18 @@ jobs:
           fi
           echo "lines mode: $MODE"
           python pipeline/build.py --lines "$MODE"
+      - name: FanDuel fantasy (grade saved lineups, publish projections for the lineup builder)
+        # Free. Never fails the build: the Fantasy page keeps its last projections if this step breaks.
+        run: |
+          python pipeline/fanduel.py --grade || echo "fanduel grade failed"
+          python pipeline/fanduel.py --publish || echo "fanduel publish failed"
       - name: Commit data
         run: |
           git config user.name "props-bot"; git config user.email "bot@users.noreply.github.com"
           # the board file is only committed when the lines changed (live pull); free rebuilds still deploy below
           git add site/data/results.json site/data/parlays.json site/data/history pipeline/lines_cache.json pipeline/backtest_cache.json
           [ -d site/data/diamonds ] && git add site/data/diamonds
+          [ -d site/data/fanduel ] && git add site/data/fanduel/slates site/data/fanduel/index.json
           if [ "$(python -c "import json;print(json.load(open('site/data/props.json'))['mode'])")" = "live" ]; then git add site/data/props.json; fi
           git diff --cached --quiet || git commit -m "data: week $(python -c "import json;print(json.load(open('site/data/props.json'))['week'])") $(date -u +%F)"
           git pull --rebase --autostash origin main || true

@@ -14,11 +14,12 @@ from pathlib import Path
 import requests
 
 path, url = Path(sys.argv[1]), sys.argv[2]
+key = sys.argv[3] if len(sys.argv) > 3 else "props"      # the field that must be non-empty for the live copy to count
 try:
-    local = json.loads(path.read_text())
+    local = json.loads(path.read_text()) if path.exists() else {}
     live = requests.get(url, params={"t": "1"}, timeout=30).json()
-    if live.get("props") and str(live.get("generated", "")) > str(local.get("generated", "")) \
-            and live.get("season") == local.get("season"):
+    if live.get(key) and str(live.get("generated", "")) > str(local.get("generated", "")) \
+            and live.get("season") == local.get("season", live.get("season")):
         path.write_text(json.dumps(live, separators=(",", ":")))
         print(f"kept live {path} (generated {live['generated']} > checkout {local.get('generated')})")
     else:

@@ -368,10 +368,50 @@ def grade():
             + f" | accuracy {out.get('accuracy')} | pending {len(pending)} games | perfect {out.get('perfect', {}).get('score')}")
 
 
+def publish():
+    """Projections for EVERY player with an upcoming game -> site/data/fanduel/proj_nfl.json, so the Fantasy page
+    can build lineups in the browser from any FanDuel players list the user uploads (no server needed)."""
+    stats, snaps, games = load()
+    now = dt.datetime.now(dt.timezone.utc)
+    g = games[(games.season == SEASON) & games.home_score.isna()].copy()
+    g["ko"] = pd.to_datetime(g.gameday + " " + g.gametime.fillna("13:00")).dt.tz_localize("America/New_York").dt.tz_convert("UTC")
+    g = g[(g.ko > now - pd.Timedelta(hours=1)) & (g.ko < now + pd.Timedelta(days=8))].sort_values("ko").drop_duplicates("home_team")
+    teams = {}
+    for r in g.itertuples():
+        if pd.isna(r.total_line) or pd.isna(r.spread_line):
+            continue
+        for t, o, home in ((r.home_team, r.away_team, True), (r.away_team, r.home_team, False)):
+            if t not in teams:
+                teams[t] = {"opp": o, "home": home, "implied": round(float((r.total_line + (r.spread_line if home else -r.spread_line)) / 2), 1),
+                            "kick": f"{r.gameday} {r.gametime}", "game_id": r.game_id, "week": int(r.week)}
+    cur = stats[(stats.season == SEASON) & stats.position.isin(["QB", "RB", "WR", "TE"])].sort_values("week")
+    last = cur.groupby("player_id").agg(name=("player_display_name", "last"), pos=("position", "last"), team=("team", "last"), wk=("week", "last"))
+    team_wk = cur.groupby("team").week.max()
+    players = [{"id": pid, "pos": r.pos, "name": r["name"], "team": r.team, "opp": teams[r.team]["opp"], "fd_team": r.team, "salary": 9999,
+                "fppg": 0.0, "played": 0, "inj": "", "inj_note": ""}
+               for pid, r in last.iterrows() if r.team in teams and r.wk >= team_wk.get(r.team, 0) - 4]
+    players += [{"id": t, "pos": "DEF", "name": t, "team": t, "opp": v["opp"], "fd_team": t, "salary": 9999, "fppg": 0.0, "played": 0, "inj": "", "inj_note": ""}
+                for t, v in teams.items()]
+    tg = slate_games(players, games)
+    proj, _ = project_offense(stats, snaps, games, players, tg)
+    dproj = project_defense(stats, games, players, tg)
+    kickers = stats[(stats.season == SEASON) & (stats.position == "K")].sort_values("week").groupby("player_id").agg(name=("player_display_name", "last"), team=("team", "last"))
+    out = {"generated": now.isoformat(timespec="minutes"), "season": SEASON, "teams": teams,
+           "players": [{"n": v2_nfl._norm(p["name"]), "name": p["name"], "pos": p["pos"], "team": p["team"], "pid": p.get("pid"),
+                        "m": round(proj[p["pid"]][0], 2), "c": round(proj[p["pid"]][1], 2)}
+                       for p in players if p["pos"] != "DEF" and p.get("pid") in proj and proj[p["pid"]][0] > 0],
+           "kickers": [{"n": v2_nfl._norm(r["name"]), "team": r.team, "pid": pid} for pid, r in kickers.iterrows()],
+           "def": {t: [round(v[0], 2), round(v[1], 2)] for t, v in dproj.items()}}
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / "proj_nfl.json").write_text(json.dumps(out, separators=(",", ":")))
+    log(f"fanduel publish: {len(out['players'])} players, {len(out['def'])} defenses, {len(teams) // 2} games -> proj_nfl.json")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--players")
     ap.add_argument("--grade", action="store_true", help="score the saved lineups against actual results")
+    ap.add_argument("--publish", action="store_true", help="write projections for every upcoming game (for the in-browser builder)")
     ap.add_argument("--n", type=int, default=10)
     ap.add_argument("--mode", choices=["gpp", "cash"], default="gpp")
     ap.add_argument("--seed", type=int, default=7)
@@ -379,6 +419,8 @@ def main():
     args = ap.parse_args()
     if args.grade:
         return grade()
+    if args.publish:
+        return publish()
     players = read_players(Path(args.players))
     if players and players[0].get("single"):
         import fanduel_single

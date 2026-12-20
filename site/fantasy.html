@@ -9,10 +9,11 @@
   --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 var(--font)}
 .wrap{max-width:1180px;margin:0 auto;padding:16px 16px 60px}
-h1{font-size:22px;margin:0}h1 b{color:var(--gold)}a{color:var(--gold2)}
+h1{font-size:22px;margin:0}h1 b{color:var(--gold)}a{color:var(--gold2)}h3{margin:0 0 8px;font-size:16px}
 .top{display:flex;gap:14px;align-items:baseline;flex-wrap:wrap;margin-bottom:14px}.muted{color:var(--ink3)}.small{font-size:12.5px}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;margin:10px 0}
 .btn{display:inline-block;background:var(--gold);color:#1a1405;font-weight:700;border-radius:10px;padding:10px 18px;text-decoration:none;border:0;font:inherit;font-weight:700;cursor:pointer}
+.btn:disabled{opacity:.5;cursor:default}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:12px}
 .lu{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px}
 .lu h3{margin:0 0 2px;font-size:15px;display:flex;justify-content:space-between;gap:8px}.lu h3 span{font-family:var(--mono);font-weight:500;color:var(--ink2);font-size:13px}
@@ -20,48 +21,75 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:5px 4px;b
 td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){text-align:left}th{color:var(--ink3);font-weight:500;font-size:11px;text-transform:uppercase;letter-spacing:.05em}
 .num{font-family:var(--mono)}.slot{color:var(--ink3);font-size:11px;width:38px}.tag{font-size:10.5px;font-weight:700;padding:1px 5px;border-radius:5px;background:rgba(242,182,92,.15);color:var(--warn);margin-left:4px}
 .sec{color:var(--ink3);font-size:12px;letter-spacing:.08em;text-transform:uppercase;margin:22px 0 6px}
-.warn{color:var(--warn);font-size:13px}input{font:inherit;color:var(--ink);background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+.warn{color:var(--warn);font-size:13px}input,select{font:inherit;color:var(--ink);background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+.opts{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin:10px 0}.opts label{display:flex;gap:6px;align-items:center;font-size:13.5px;color:var(--ink2)}
+.games{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}.gchip{border:1px solid var(--line);border-radius:999px;padding:4px 11px;font-size:13px;cursor:pointer;user-select:none;color:var(--ink3)}
+.gchip.on{border-color:var(--gold);color:var(--gold2)}
+.tabs{display:flex;gap:6px;margin:6px 0 2px}.tabb{border:0;background:transparent;color:var(--ink3);font:inherit;font-weight:600;padding:8px 12px;border-bottom:2px solid transparent;cursor:pointer}
+.tabb.on{color:var(--gold2);border-bottom-color:var(--gold)}
+input[type=number]{width:74px}input[type=checkbox]{accent-color:var(--gold);width:16px;height:16px;padding:0}
 </style>
 <div class="wrap">
-  <div class="top"><h1>Prop <b>Edge</b> · FanDuel lineups</h1><a href="./">← Props board</a><span class="muted small" id="meta">loading…</span></div>
-  <div id="app"></div>
+  <div class="top"><h1>Prop <b>Edge</b> · FanDuel lineups</h1><a href="./">← Props board</a><span class="muted small" id="meta"></span></div>
+  <div class="tabs"><button class="tabb on" data-t="build">Build lineups</button><button class="tabb" data-t="saved">Saved &amp; graded</button></div>
+  <div id="build">
+    <div class="panel">
+      <h3>1. Upload FanDuel's player list</h3>
+      <div class="muted small" style="margin-bottom:8px">On the contest page click <b>Download players list</b>, then choose that file here. Works for full-roster and single-game NFL contests. The file stays in your browser.</div>
+      <input type="file" id="file" accept=".csv,text/csv">
+      <span class="muted small" id="fileInfo" style="margin-left:8px"></span>
+      <div id="setup" hidden>
+        <h3 style="margin-top:16px">2. Choose games and options</h3>
+        <div class="games" id="games"></div>
+        <div class="opts">
+          <label>Lineups <input type="number" id="nLu" min="1" max="50" value="10"></label>
+          <label>Contest type <select id="mode"><option value="gpp">Tournament (upside, contrarian)</option><option value="cash">Cash game (highest projection)</option></select></label>
+          <label><input type="checkbox" id="allowQ"> Include questionable players</label>
+        </div>
+        <div class="opts"><label style="flex:1 1 420px">Exclude players <input id="exclude" placeholder="names, separated by commas" style="flex:1"></label>
+          <label style="flex:1 1 420px">Must include <input id="lock" placeholder="names, separated by commas" style="flex:1"></label></div>
+        <button class="btn" id="go">3. Generate lineups</button> <span class="muted small" id="status" style="margin-left:10px"></span>
+      </div>
+    </div>
+    <div id="built"></div>
+  </div>
+  <div id="saved" hidden></div>
 </div>
+<script src="vendor/highs/highs.js"></script>
 <script>
 const $ = s => document.querySelector(s);
-const money = n => '$' + n.toLocaleString();
+const money = n => '$' + Math.round(n).toLocaleString();
 const J = u => fetch(u + '?v=' + Date.now()).then(r => r.ok ? r.json() : null).catch(() => null);
-let SLATES = [];
-J('data/fanduel/index.json').then(ix => {
-  SLATES = ix || [];
-  if (!SLATES.length) { $('#app').innerHTML = '<div class="panel">No lineups built yet.</div>'; return; }
-  const want = new URLSearchParams(location.search).get('slate');
-  show(SLATES.find(x => x.id === want) ? want : SLATES[0].id);
+
+// ---------------------------------------------------------------- tabs
+document.querySelectorAll('.tabb').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.tabb').forEach(x => x.classList.toggle('on', x === b));
+  $('#build').hidden = b.dataset.t !== 'build'; $('#saved').hidden = b.dataset.t !== 'saved';
+  if (b.dataset.t === 'saved') loadSaved();
 });
-function show(id){
-  Promise.all([J(`data/fanduel/slates/${id}.json`), J(`data/fanduel/slates/${id}.graded.json`)]).then(([D, G]) => {
-  if (!D) { $('#app').innerHTML = '<div class="panel">Could not load that slate.</div>'; return; }
+
+// ---------------------------------------------------------------- shared rendering
+function renderSlate(el, D, G, opt = {}){
   const single = D.format === 'single';
-  history.replaceState(null, '', '?slate=' + id);
-  $('#meta').textContent = `NFL · ${single ? 'single game' : D.games.length + ' games'} · ${D.mode === 'gpp' ? 'tournament' : 'cash'} build · generated ${new Date(D.generated).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}`;
   const act = (i, j) => { const a = G && G.lineups[i] && G.lineups[i].players[j].actual; return a == null ? '' : `<td class="num" style="color:var(--gold2)">${a.toFixed(1)}</td>`; };
   const gl = i => G && G.lineups[i];
   const lu = (l, i) => `<div class="lu"><h3>Lineup ${i + 1}<span>${money(l.salary)} · proj ${l.proj}${gl(i) ? (gl(i).actual != null ? ` · <b style="color:var(--gold2)">scored ${gl(i).actual.toFixed(1)}</b>` : ` · ${gl(i).partial.toFixed(1)} so far`) : ' · ceiling ' + l.ceil}</span></h3>
     <div class="muted small" style="margin-bottom:4px">${single ? '' : 'Stack: '}${l.stack}${l.own != null ? ` · est. ownership ${l.own}% (typical lineup ${D.field_own}%)` : ''}</div>
-    <table>${l.players.map(p => `<tr><td class="slot">${p.slot.startsWith('MVP') ? '<b style="color:var(--gold2)">MVP</b>' : p.slot === 'AnyFLEX' ? p.pos : p.slot}</td><td>${p.name}${p.inj ? `<span class="tag">${p.inj}</span>` : ''} <span class="muted small">${p.fd_team} v ${p.opp}</span></td>
-      <td class="num">${money(p.salary)}</td><td class="num">${p.proj.toFixed(1)}</td>${p.own != null ? `<td class="num muted" title="estimated ownership">${Math.round(p.own)}%</td>` : ''}${act(i, l.players.indexOf(p))}</tr>`).join('')}</table></div>`;
+    <table>${l.players.map((p, j) => `<tr><td class="slot">${p.slot.startsWith('MVP') ? '<b style="color:var(--gold2)">MVP</b>' : p.slot === 'AnyFLEX' ? p.pos : p.slot}</td><td>${p.name}${p.inj ? `<span class="tag">${p.inj}</span>` : ''} <span class="muted small">${p.fd_team} v ${p.opp_fd || p.opp}</span></td>
+      <td class="num">${money(p.salary)}</td><td class="num">${p.proj.toFixed(1)}</td>${p.own != null ? `<td class="num muted" title="estimated ownership">${Math.round(p.own)}%</td>` : ''}${act(i, j)}</tr>`).join('')}</table></div>`;
   const A = G && G.accuracy;
-  const graded = !G ? '' : `<div class="panel"><b>Results${G.pending_games.length ? ` (${G.pending_games.length} games still to finish)` : ''}</b>
+  const graded = !G ? '' : `<div class="panel"><b>Results${G.pending_games.length ? ` (${G.pending_games.length} game${G.pending_games.length > 1 ? 's' : ''} still to finish)` : ''}</b>
     ${G.pending_games.length ? '' : `<div style="margin-top:6px">Lineups scored <b>${G.lineups.map(l => l.actual.toFixed(1)).join(' · ')}</b> (projected ${G.lineups.map(l => l.proj).join(' · ')}).${G.perfect ? ` The best lineup anyone could have built scored ${G.perfect.score}.` : ''}</div>`}
     ${A ? `<div class="muted small" style="margin-top:6px">Projection accuracy on ${A.n} players: average miss ${A.mae_proj} points (season averages missed by ${A.mae_fppg}); ${A.above_ceiling_pct}% beat their ceiling (target 15%).</div>` : ''}
     ${G.top_scorers ? `<div class="muted small" style="margin-top:6px">Top scorers: ${G.top_scorers.slice(0, 10).map(t => `${t.in_lineups ? '<b style="color:var(--good)">' : '<span>'}${t.name} ${t.actual.toFixed(1)}${t.in_lineups ? '</b>' : '</span>'}`).join(' · ')} <span class="muted">(green = in our lineups)</span></div>` : ''}</div>`;
-  $('#app').innerHTML = `
+  el.innerHTML = `
     <div class="panel">
-      <div style="margin-bottom:10px"><select id="slateSel" style="font:inherit;color:var(--ink);background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px 10px">${SLATES.map(x => `<option value="${x.id}" ${x.id === id ? 'selected' : ''}>${x.label} · ${x.n} lineups</option>`).join('')}</select></div>
-      <a class="btn" href="data/fanduel/slates/${id}.csv" download="fanduel-lineups-${id}.csv">Download upload file (CSV)</a>
+      ${opt.head || ''}
+      <a class="btn" id="dl" href="${opt.csvHref || '#'}" download="${opt.csvName || 'fanduel-lineups.csv'}">Download upload file (CSV)</a>
       <span class="muted small" style="margin-left:10px">On FanDuel's contest page: <b>Upload lineups from CSV</b> → choose this file. Check the lineups there before entering.</span>
-      ${single ? `<p class="muted small" style="margin:12px 0 0">Single game: one <b>MVP</b> (1.5× points at 1.5× salary) and five AnyFLEX from the one game, under the ${money(D.cap)} cap, with at least one player from each team. The MVP's salary and projection below already include the 1.5×. Only quarterbacks, running backs, receivers and tight ends are used at MVP; no defense is paired with the quarterback it faces. Lineups share at most 4 of 6 players, and no player is MVP in more than 3. Kickers are projected from their season average and their team's expected points.</p>` : ''}
-      <p class="muted small" style="margin:12px 0 0" ${single ? 'hidden' : ''}>Each lineup is the best legal roster the optimizer can find under the ${money(D.cap)} cap for its scoring target. Tournament builds score players on a mix of expected points and ceiling (a good-day score), pair the quarterback with at least one of his receivers, never use a quarterback or running back facing your own defense, and keep lineups different from each other (at most 6 shared players, no player in more than half). Projections come from a model trained on six seasons, averaged with each player's season average and pulled 30% toward what his salary implies. Questionable players are left out.</p>
-      ${D.field_own != null ? `<p class="muted small" style="margin:8px 0 0"><b>Ownership is estimated, not real data.</b> FanDuel doesn't publish it before lock, so the tool simulates 400 lineups the way the public builds them (season averages, popular high-scoring games, quarterback stacks) and counts how often each player appears. Popular players are marked down in the tournament score (a 30%-owned player loses about 10%)${single ? ', and a popular MVP is marked down more, since the MVP choice is what separates lineups in a one-game contest. The % next to the MVP is how much of the field is estimated to have him at MVP' : ", and each lineup's total ownership is capped at three quarters of a typical lineup's"}. The % next to each player is that estimate.</p>` : ''}
+      ${single ? `<p class="muted small" style="margin:12px 0 0">Single game: one <b>MVP</b> (1.5× points at 1.5× salary) and five AnyFLEX, under the ${money(D.cap)} cap, with at least one player from each team. The MVP's salary and projection shown already include the 1.5×. Only quarterbacks, running backs, receivers and tight ends are used at MVP; no defense is paired with the quarterback it faces.</p>`
+        : `<p class="muted small" style="margin:12px 0 0">Each lineup is the best legal roster the optimizer can find under the ${money(D.cap)} cap. Tournament builds score players on a mix of expected points and ceiling, pair the quarterback with at least one of his receivers, never use a quarterback or running back facing your own defense, and keep lineups different from each other.</p>`}
+      ${D.field_own != null ? `<p class="muted small" style="margin:8px 0 0"><b>Ownership is estimated, not real data.</b> The tool simulates how the public builds lineups and counts how often each player appears. Popular players are marked down in tournament builds. The % next to each player is that estimate.</p>` : ''}
       <p class="warn" style="margin:8px 0 0">New and unproven: on held-out weeks the projections were only slightly better than plain season averages (clearly better for quarterbacks). Check inactives about 90 minutes before kickoff: a scratched player scores zero.</p>
     </div>
     ${graded}
@@ -69,16 +97,227 @@ function show(id){
     <div class="sec">Exposure — how many of the ${D.lineups.length} lineups each player is in</div>
     <div class="panel small">${D.exposure.map(e => `${e.name} <span class="muted">${e.pos} ${e.team}</span> <b>${e.n}</b>`).join(' · ')}</div>
     <div class="sec">Player pool and projections${single ? ' (before the MVP 1.5×)' : ''}</div>
-    <div class="panel"><input id="q" placeholder="Search player or team" style="width:260px;margin-bottom:8px">
-      <table id="pool"></table></div>`;
-  const draw = () => { const q = $('#q').value.toLowerCase();
-    $('#pool').innerHTML = '<tr><th>Pos</th><th>Player</th><th>Salary</th><th>Proj</th><th>Ceiling</th><th>Pts per $1k</th><th>Season avg</th><th>Team implied pts</th><th>Est. own</th></tr>' +
-      D.pool.filter(p => !q || (p.name + ' ' + p.fd_team + ' ' + p.pos).toLowerCase().includes(q)).slice(0, 150).map(p => `<tr><td>${p.pos}</td><td>${p.name} <span class="muted small">${p.fd_team} v ${p.opp}</span></td>
-      <td class="num">${money(p.salary)}</td><td class="num">${p.proj.toFixed(1)}</td><td class="num">${p.ceil.toFixed(1)}</td><td class="num">${p.value.toFixed(2)}</td><td class="num">${p.fppg.toFixed(1)}</td><td class="num">${p.implied}</td><td class="num">${p.own != null ? p.own.toFixed(0) + '%' : '—'}</td></tr>`).join(''); };
-  $('#q').oninput = draw; draw();
-  $('#slateSel').onchange = e => show(e.target.value);
-  });
+    <div class="panel"><input class="q" placeholder="Search player or team" style="width:260px;margin-bottom:8px"><table class="pool"></table></div>`;
+  const q = el.querySelector('.q'), tb = el.querySelector('.pool');
+  const draw = () => { const s = q.value.toLowerCase();
+    tb.innerHTML = '<tr><th>Pos</th><th>Player</th><th>Salary</th><th>Proj</th><th>Ceiling</th><th>Pts per $1k</th><th>Season avg</th><th>Team implied pts</th><th>Est. own</th></tr>' +
+      D.pool.filter(p => !s || (p.name + ' ' + p.fd_team + ' ' + p.pos).toLowerCase().includes(s)).slice(0, 150).map(p => `<tr><td>${p.pos}</td><td>${p.name} <span class="muted small">${p.fd_team} v ${p.opp_fd || p.opp}</span></td>
+      <td class="num">${money(p.salary)}</td><td class="num">${p.proj.toFixed(1)}</td><td class="num">${p.ceil.toFixed(1)}</td><td class="num">${(p.value ?? p.proj / p.salary * 1000).toFixed(2)}</td><td class="num">${(p.fppg || 0).toFixed(1)}</td><td class="num">${p.implied ?? '—'}</td><td class="num">${p.own != null ? p.own.toFixed(0) + '%' : '—'}</td></tr>`).join(''); };
+  q.oninput = draw; draw();
+  if (opt.onDownload) el.querySelector('#dl').onclick = e => { e.preventDefault(); opt.onDownload(); };
 }
-Promise.resolve().catch(() => { $('#app').innerHTML = '<div class="panel">No lineups built yet. Run <code>python pipeline/fanduel.py --players &lt;FanDuel players-list.csv&gt;</code>.</div>'; });
+
+// ---------------------------------------------------------------- saved slates (built by the pipeline, graded after the games)
+let SLATES = null;
+async function loadSaved(id){
+  const el = $('#saved');
+  if (!SLATES) SLATES = await J('data/fanduel/index.json') || [];
+  if (!SLATES.length) { el.innerHTML = '<div class="panel">No saved slates yet.</div>'; return; }
+  id = id || SLATES[0].id;
+  const [D, G] = await Promise.all([J(`data/fanduel/slates/${id}.json`), J(`data/fanduel/slates/${id}.graded.json`)]);
+  if (!D) { el.innerHTML = '<div class="panel">Could not load that slate.</div>'; return; }
+  renderSlate(el, D, G, {csvHref: `data/fanduel/slates/${id}.csv`, csvName: `fanduel-lineups-${id}.csv`,
+    head: `<div style="margin-bottom:10px"><select id="slateSel">${SLATES.map(x => `<option value="${x.id}" ${x.id === id ? 'selected' : ''}>${x.label} · ${x.n} lineups</option>`).join('')}</select>
+      <span class="muted small" style="margin-left:8px">Lineups built for you from files you sent in chat. These get graded after the games.</span></div>`});
+  $('#slateSel').onchange = e => loadSaved(e.target.value);
+}
+
+// ---------------------------------------------------------------- in-browser builder
+const TEAM_FIX = {JAC: 'JAX', LAR: 'LA'}, OUT_TAGS = new Set(['O', 'IR', 'D', 'NA']);
+const CAP = 60000, SALARY_WEIGHT = 0.3, FIELD_SIMS = 150, FIELD_NOISE = 0.30, OWN_PENALTY = 0.35, OWN_CAP_FRAC = 0.75, MVP_OWN_PENALTY = 0.5;
+const CLASSIC_SLOTS = ['QB', 'RB', 'RB', 'WR', 'WR', 'WR', 'TE', 'FLEX', 'DEF'], SINGLE_SLOTS = ['MVP - 1.5X Points', 'AnyFLEX', 'AnyFLEX', 'AnyFLEX', 'AnyFLEX', 'AnyFLEX'];
+let PROJ = null, ROWS = null, HEADER = null, SINGLE = false, HIGHS = null, LAST = null;
+const norm = n => (n || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[.'’]/g, '').replace(/\b(jr|sr|ii|iii|iv|v)\b/g, '').replace(/[^a-z ]/g, ' ').split(/\s+/).filter(Boolean).join(' ');
+function parseCSV(text){
+  const rows = []; let row = [], cur = '', q = false;
+  for (let i = 0; i < text.length; i++) { const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
+    else if (c === '"') q = true; else if (c === ',') { row.push(cur); cur = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cur); cur = ''; if (row.some(x => x !== '')) rows.push(row); row = []; }
+    else cur += c; }
+  if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
+  return rows;
+}
+function rng(seed){ let a = seed >>> 0; const u = () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  return {normal: (m, s) => m + s * Math.sqrt(-2 * Math.log(1 - u())) * Math.cos(2 * Math.PI * u())}; }
+const polyfit = (xs, ys) => { const n = xs.length, mx = xs.reduce((a, b) => a + b, 0) / n, my = ys.reduce((a, b) => a + b, 0) / n;
+  let sxy = 0, sxx = 0; for (let i = 0; i < n; i++) { sxy += (xs[i] - mx) * (ys[i] - my); sxx += (xs[i] - mx) ** 2; }
+  const b1 = sxx ? sxy / sxx : 0; return [b1, my - b1 * mx]; };
+
+$('#file').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const rows = parseCSV((await f.text()).replace(/^\ufeff/, ''));
+  HEADER = rows[0]; const ix = Object.fromEntries(HEADER.map((h, i) => [h, i]));
+  if (ix.Id == null || ix.Salary == null || ix.Nickname == null) { $('#fileInfo').textContent = "That doesn't look like a FanDuel players list (no Id / Nickname / Salary columns)."; return; }
+  SINGLE = HEADER.includes('MVP 1.5x Salary');
+  ROWS = rows.slice(1).map(r => ({id: r[ix.Id], pos: r[ix.Position] === 'D' ? 'DEF' : r[ix.Position], name: r[ix.Nickname], fd_team: r[ix.Team], opp_fd: r[ix.Opponent],
+    team: TEAM_FIX[r[ix.Team]] || r[ix.Team], opp: TEAM_FIX[r[ix.Opponent]] || r[ix.Opponent], game: r[ix.Game], salary: +r[ix.Salary], fppg: +r[ix.FPPG] || 0, played: +r[ix.Played] || 0,
+    inj: r[ix['Injury Indicator']] || ''})).filter(r => r.id && r.salary);
+  if (!PROJ) PROJ = await J('data/fanduel/proj_nfl.json');
+  const games = [...new Set(ROWS.map(r => r.game))];
+  const covered = games.filter(g => { const r = ROWS.find(x => x.game === g); return PROJ && PROJ.teams[r.team] && PROJ.teams[r.team].opp === r.opp; });
+  $('#fileInfo').textContent = `${ROWS.length} players · ${games.length} game${games.length > 1 ? 's' : ''} · ${SINGLE ? 'single-game contest (MVP + 5 AnyFLEX)' : 'full roster'}`;
+  $('#games').innerHTML = games.map(g => `<span class="gchip ${covered.includes(g) ? 'on' : ''}" data-g="${g}" ${covered.includes(g) ? '' : 'title="No projections for this game (already started, or not on this week\'s schedule yet)" style="opacity:.45;cursor:not-allowed"'}>${g}</span>`).join('');
+  document.querySelectorAll('.gchip').forEach(c => { if (covered.includes(c.dataset.g) && !SINGLE) c.onclick = () => c.classList.toggle('on'); });
+  $('#setup').hidden = false;
+  $('#status').textContent = !PROJ ? 'Projections file is missing; the next site build will publish it.' : covered.length < games.length ? `${games.length - covered.length} game(s) have no projections (already started or not scheduled this week) and are left out.` : (SINGLE ? '' : 'Click a game to leave it out.');
+  $('#go').disabled = !PROJ || !covered.length;
+};
+
+function buildPool(opts){
+  const games = new Set([...document.querySelectorAll('.gchip.on')].map(c => c.dataset.g));
+  const byKey = {}; for (const p of PROJ.players) (byKey[p.n + '|' + p.pos] = byKey[p.n + '|' + p.pos] || []).push(p);
+  const excl = new Set(opts.exclude.map(norm));
+  let pool = [];
+  for (const r of ROWS) {
+    if (!games.has(r.game) || OUT_TAGS.has(r.inj) || (r.inj === 'Q' && !opts.allowQ) || excl.has(norm(r.name))) continue;
+    const T = PROJ.teams[r.team]; if (!T || T.opp !== r.opp) continue;
+    let m = 0, c = 0;
+    if (r.pos === 'DEF') { const d = PROJ.def[r.team]; if (d) [m, c] = d; }
+    else if (r.pos === 'K') { if (SINGLE && r.played >= 3) { m = 0.5 * r.fppg + 0.5 * (8.5 * T.implied / 22); c = m + 4.5; } }
+    else { const cand = byKey[norm(r.name) + '|' + r.pos] || [], hit = cand.find(x => x.team === r.team) || (cand.length === 1 ? cand[0] : null);
+      if (hit) { m = hit.m; c = Math.max(hit.m, hit.c); }
+      if (['RB', 'WR', 'TE'].includes(r.pos) && r.played >= 4 && m > 0) { const ratio = c / m; m = 0.5 * m + 0.5 * r.fppg; c = m * ratio; } }
+    if (m <= 0 || (SINGLE && m < 0.5)) continue;
+    pool.push({...r, proj: m, ceil: c, implied: T.implied, kick: T.kick});
+  }
+  const best = {};
+  for (const p of pool) if (p.pos === 'QB') { const k = [p.salary, p.fppg * p.played]; if (!best[p.team] || k[0] > best[p.team].k[0] || (k[0] === best[p.team].k[0] && k[1] > best[p.team].k[1])) best[p.team] = {k, id: p.id}; }
+  pool = pool.filter(p => p.pos !== 'QB' || best[p.team].id === p.id);
+  const shrink = grp => { const [b1, b0] = polyfit(grp.map(p => p.salary), grp.map(p => p.proj));
+    for (const p of grp) { const ratio = p.proj > 0 ? p.ceil / p.proj : 1; p.proj = (1 - SALARY_WEIGHT) * p.proj + SALARY_WEIGHT * Math.max(0, b0 + b1 * p.salary); p.ceil = p.proj * ratio; } };
+  if (SINGLE) { const sk = pool.filter(p => ['QB', 'RB', 'WR', 'TE'].includes(p.pos)); if (sk.length >= 6) shrink(sk); }
+  else for (const ps of ['QB', 'RB', 'WR', 'TE', 'DEF']) { const g = pool.filter(p => p.pos === ps); if (g.length >= 5) shrink(g); }
+  for (const p of pool) p.value = p.proj / p.salary * 1000;
+  if (!SINGLE) pool = pool.filter(p => p.pos === 'DEF' || (p.proj >= 3 && p.value >= 0.9));
+  return pool;
+}
+
+// one optimisation = one small integer program, solved exactly by HiGHS (WebAssembly, runs in this page)
+function solveLP(obj, cons, nvar, ub){
+  const term = (c, i) => `${c >= 0 ? '+' : '-'} ${Math.abs(c).toFixed(6)} v${i}`;
+  let lp = 'Maximize\n obj: ' + obj.map((c, i) => c ? term(c, i) : '').filter(Boolean).join(' ') + '\nSubject To\n';
+  cons.forEach((k, j) => { const body = Object.entries(k.v).map(([i, c]) => term(c, i)).join(' ');
+    if (k.lo === k.hi) lp += ` c${j}: ${body} = ${k.lo}\n`;
+    else { if (k.hi !== Infinity) lp += ` c${j}u: ${body} <= ${k.hi}\n`; if (k.lo !== -Infinity) lp += ` c${j}l: ${body} >= ${k.lo}\n`; } });
+  lp += 'Bounds\n' + [...Array(nvar).keys()].map(i => ` 0 <= v${i} <= ${ub[i]}`).join('\n') + '\nBinary\n' + [...Array(nvar).keys()].filter(i => ub[i] > 0).map(i => ' v' + i).join('\n') + '\nEnd\n';
+  const r = HIGHS.solve(lp, {time_limit: 20, output_flag: false});
+  if (r.Status !== 'Optimal') return null;
+  return [...Array(nvar).keys()].filter(i => r.Columns['v' + i] && r.Columns['v' + i].Primal > 0.5);
+}
+function optClassic(pool, score, prev, banned, o = {}){
+  const n = pool.length, cons = [], vec = f => { const v = {}; pool.forEach((p, i) => { const c = f(p, i); if (c) v[i] = c; }); return v; };
+  const add = (v, lo, hi) => { if (Object.keys(v).length) cons.push({v, lo, hi}); };
+  add(vec(p => p.salary), -Infinity, CAP);
+  for (const [ps, a, b] of [['QB', 1, 1], ['RB', 2, 3], ['WR', 3, 4], ['TE', 1, o.teFlex ? 2 : 1], ['DEF', 1, 1]]) add(vec(p => p.pos === ps ? 1 : 0), a, b);
+  add(vec(() => 1), 9, 9);
+  if (o.own && o.ownCap != null) add(vec((p, i) => o.own[i]), -Infinity, o.ownCap);
+  for (const t of new Set(pool.map(p => p.team))) {
+    add(vec(p => p.team === t ? 1 : 0), -Infinity, 4);
+    if (pool.some(p => p.team === t && p.pos === 'QB')) {
+      if (o.stack) add(vec(p => p.team === t ? (p.pos === 'QB' ? -o.stack : ['WR', 'TE'].includes(p.pos) ? 1 : 0) : 0), 0, Infinity);
+      if (o.bringBack) add(vec(p => (p.team === t && p.pos === 'QB') ? -1 : (p.opp === t && ['WR', 'TE', 'RB'].includes(p.pos)) ? 1 : 0), 0, Infinity);
+    }
+    if (pool.some(p => p.team === t && p.pos === 'DEF')) add(vec(p => (p.team === t && p.pos === 'DEF') ? 3 : (p.opp === t && ['QB', 'RB'].includes(p.pos)) ? 1 : 0), -Infinity, 3);
+  }
+  for (const lu of prev) add(vec((p, i) => lu.includes(i) ? 1 : 0), -Infinity, 6);
+  for (const i of (o.must || [])) add({[i]: 1}, 1, 1);
+  return solveLP(score, cons, n, pool.map((p, i) => banned.has(i) ? 0 : 1));
+}
+function optSingle(pool, fs, ms, prev, banned, mvpBanned = new Set(), must = []){
+  const n = pool.length, cons = [], X = i => i, M = i => n + i;
+  const add = (v, lo, hi) => cons.push({v, lo, hi}); const all = f => { const v = {}; pool.forEach((p, i) => { const [a, b] = f(p, i); if (a) v[X(i)] = a; if (b) v[M(i)] = b; }); return v; };
+  add(all(() => [1, 0]), 5, 5); add(all(() => [0, 1]), 1, 1); add(all(p => [p.salary, 1.5 * p.salary]), -Infinity, CAP);
+  pool.forEach((p, i) => add({[X(i)]: 1, [M(i)]: 1}, -Infinity, 1));
+  for (const t of new Set(pool.map(p => p.team))) {
+    add(all(p => p.team === t ? [1, 1] : [0, 0]), 1, 5);
+    if (pool.some(p => p.team === t && p.pos === 'DEF')) add(all(p => ((p.team === t && p.pos === 'DEF') || (p.opp === t && p.pos === 'QB')) ? [1, 1] : [0, 0]), -Infinity, 1);
+  }
+  for (const lu of prev) add(all((p, i) => lu.includes(i) ? [1, 1] : [0, 0]), -Infinity, 4);
+  for (const i of must) add({[X(i)]: 1, [M(i)]: 1}, 1, 1);
+  const ub = [...pool.map((p, i) => banned.has(i) ? 0 : 1), ...pool.map((p, i) => (banned.has(i) || mvpBanned.has(i) || !['QB', 'RB', 'WR', 'TE'].includes(p.pos)) ? 0 : 1)];
+  const sol = solveLP([...fs, ...ms.map(x => 1.5 * x)], cons, 2 * n, ub);
+  if (!sol) return null;
+  const mvp = sol.find(i => i >= n); return mvp == null ? null : {mvp: mvp - n, flex: sol.filter(i => i < n)};
+}
+const tick = () => new Promise(r => setTimeout(r, 0));
+
+$('#go').onclick = async () => {
+  const btn = $('#go'), status = $('#status'); btn.disabled = true;
+  try {
+    status.textContent = 'Loading the optimizer…';
+    if (!HIGHS) HIGHS = await Module({locateFile: f => 'vendor/highs/' + f});
+    const names = v => v.split(',').map(x => x.trim()).filter(Boolean);
+    const opts = {n: Math.max(1, Math.min(50, +$('#nLu').value || 10)), mode: $('#mode').value, allowQ: $('#allowQ').checked, exclude: names($('#exclude').value), lock: names($('#lock').value)};
+    const pool = buildPool(opts), n = pool.length;
+    if (n < (SINGLE ? 6 : 12)) { status.textContent = `Only ${n} players have projections for the selected games, not enough to build a lineup.`; return; }
+    const must = opts.lock.map(nm => pool.findIndex(p => norm(p.name) === norm(nm))).filter(i => i >= 0);
+    const missing = opts.lock.filter(nm => !pool.some(p => norm(p.name) === norm(nm)));
+    const R = rng(7), mean = pool.map(p => p.proj), ceil = pool.map(p => p.ceil), gpp = opts.mode === 'gpp';
+    // ownership: simulate the field
+    let own = null, ownMvp = null, fieldAvg = null;
+    if (gpp) {
+      const pub = pool.map(p => ((p.played >= 4 ? 0.5 * p.fppg + 0.5 * p.proj : p.proj)) * (!SINGLE && p.pos !== 'DEF' ? 1 + 0.15 * (p.implied - 22) / 10 : 1));
+      own = Array(n).fill(0); ownMvp = Array(n).fill(0); let sims = 0;
+      for (let k = 0; k < FIELD_SIMS; k++) {
+        const sc = pub.map(x => x * R.normal(1, FIELD_NOISE));
+        if (SINGLE) { const r = optSingle(pool, sc, sc, [], new Set()); if (r) { r.flex.forEach(i => own[i]++); own[r.mvp]++; ownMvp[r.mvp]++; sims++; } }
+        else { const r = optClassic(pool, sc, [], new Set(), {stack: k % 5 < 3 ? 1 : 0, teFlex: true}); if (r) { r.forEach(i => own[i]++); sims++; } }
+        if (k % 10 === 0) { status.textContent = `Estimating ownership… ${Math.round(100 * k / FIELD_SIMS)}%`; await tick(); }
+      }
+      own = own.map(x => x / Math.max(sims, 1)); ownMvp = ownMvp.map(x => x / Math.max(sims, 1));
+      fieldAvg = own.reduce((a, o) => a + o * o, 0);
+      pool.forEach((p, i) => { p.own = 100 * own[i]; p.own_mvp = 100 * ownMvp[i]; });
+    }
+    const lineups = [], prev = [], counts = Array(n).fill(0), mvpCounts = Array(n).fill(0);
+    const cap = pos => SINGLE ? Math.max(2, Math.ceil(opts.n * 0.7)) : pos === 'QB' ? Math.max(2, Math.ceil(opts.n * 0.3)) : pos === 'DEF' ? Math.max(2, Math.ceil(opts.n * 0.4)) : Math.max(2, Math.ceil(opts.n * 0.5));
+    for (let k = 0; k < opts.n; k++) {
+      status.textContent = `Building lineup ${k + 1} of ${opts.n}…`; await tick();
+      const noise = pool.map(() => (gpp && k) ? R.normal(1, 0.07) : 1);
+      const banned = new Set(opts.n > 1 ? pool.map((p, i) => (counts[i] >= cap(p.pos) && !must.includes(i)) ? i : -1).filter(i => i >= 0) : []);
+      let idx, mvp = null;
+      if (SINGLE) {
+        const base = pool.map((p, i) => gpp ? 0.5 * mean[i] + 0.5 * ceil[i] : mean[i]);
+        const fs = base.map((b, i) => b * (gpp ? 1 - OWN_PENALTY * own[i] : 1) * noise[i]), ms = base.map((b, i) => b * (gpp ? 1 - MVP_OWN_PENALTY * ownMvp[i] : 1) * noise[i]);
+        const mb = new Set(opts.n > 1 ? pool.map((p, i) => mvpCounts[i] >= Math.max(1, Math.ceil(opts.n * 0.3)) ? i : -1).filter(i => i >= 0) : []);
+        const r = optSingle(pool, fs, ms, prev, banned, mb, must); if (!r) break;
+        mvp = r.mvp; idx = [r.mvp, ...r.flex.sort((a, b) => pool[b].salary - pool[a].salary)]; mvpCounts[mvp]++;
+      } else {
+        const score = pool.map((p, i) => gpp ? (0.5 * mean[i] + 0.5 * ceil[i]) * (1 - OWN_PENALTY * own[i]) * noise[i] : mean[i]);
+        const r = optClassic(pool, score, prev, banned, gpp ? {stack: k % 2 ? 2 : 1, bringBack: k % 3 === 2, own, ownCap: must.length ? null : OWN_CAP_FRAC * fieldAvg, must} : {stack: 0, teFlex: true, must});
+        if (!r) break;
+        const by = ps => r.filter(i => pool[i].pos === ps).sort((a, b) => pool[b].salary - pool[a].salary);
+        const g = {QB: by('QB'), RB: by('RB'), WR: by('WR'), TE: by('TE'), DEF: by('DEF')}, need = {RB: 2, WR: 3, TE: 1};
+        const extra = Object.keys(need).find(ps => g[ps].length > need[ps]);
+        const flex = g[extra].slice().sort((a, b) => (pool[b].kick > pool[a].kick ? 1 : pool[b].kick < pool[a].kick ? -1 : pool[a].salary - pool[b].salary))[0];
+        g[extra] = g[extra].filter(i => i !== flex);
+        idx = [...g.QB, ...g.RB, ...g.WR, ...g.TE, flex, ...g.DEF];
+      }
+      prev.push(idx.slice()); idx.forEach(i => counts[i]++);
+      const slots = SINGLE ? SINGLE_SLOTS : CLASSIC_SLOTS, sum = (a, f) => a.reduce((t, i, j) => t + f(i, j), 0), mult = j => (SINGLE && j === 0) ? 1.5 : 1;
+      const qb = !SINGLE && pool[idx[0]];
+      lineups.push({players: idx.map((i, j) => ({...pool[i], slot: slots[j], salary: pool[i].salary * mult(j), proj: pool[i].proj * mult(j), own: gpp ? (SINGLE && j === 0 ? pool[i].own_mvp : pool[i].own) : null})),
+        salary: sum(idx, (i, j) => pool[i].salary * mult(j)), proj: +sum(idx, (i, j) => mean[i] * mult(j)).toFixed(1), ceil: +sum(idx, (i, j) => ceil[i] * mult(j)).toFixed(1),
+        own: gpp ? Math.round(100 * sum(idx, i => own[i])) : null,
+        stack: SINGLE ? `MVP ${pool[mvp].name}${gpp ? ` (est. ${pool[mvp].own_mvp.toFixed(0)}% of the field has him at MVP)` : ''}`
+          : `${qb.name} + ${idx.filter(i => pool[i].team === qb.team && ['WR', 'TE'].includes(pool[i].pos)).map(i => pool[i].name).join(', ') || 'no stack'}`});
+    }
+    if (!lineups.length) { status.textContent = 'No legal lineup fits those settings. Try fewer must-include players or more games.'; return; }
+    const D = {format: SINGLE ? 'single' : 'classic', cap: CAP, mode: opts.mode, lineups, field_own: gpp ? Math.round(100 * fieldAvg) : null,
+      exposure: pool.map((p, i) => ({name: p.name, pos: p.pos, team: p.fd_team, n: counts[i]})).filter(e => e.n).sort((a, b) => b.n - a.n),
+      pool: pool.slice().sort((a, b) => b.proj - a.proj)};
+    LAST = {D, slots: SINGLE ? SINGLE_SLOTS : CLASSIC_SLOTS};
+    renderSlate($('#built'), D, null, {onDownload: downloadCSV});
+    status.textContent = `${lineups.length} lineup${lineups.length > 1 ? 's' : ''} built${lineups.length < opts.n ? ` (asked for ${opts.n}; no more fit the variety limits)` : ''}.${missing.length ? ` Not found or not available: ${missing.join(', ')}.` : ''} Projections updated ${new Date(PROJ.generated).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'})}.`;
+    $('#built').scrollIntoView({behavior: 'smooth'});
+  } catch (err) { status.textContent = 'Something went wrong: ' + err.message; }
+  finally { btn.disabled = false; }
+};
+function downloadCSV(){
+  const csv = [LAST.slots.join(','), ...LAST.D.lineups.map(l => l.players.map(p => p.id).join(','))].join('\n') + '\n';
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], {type: 'text/csv'})); a.download = 'fanduel-lineups.csv'; a.click();
+}
+J('data/fanduel/proj_nfl.json').then(p => { PROJ = p; $('#meta').textContent = p ? `NFL projections updated ${new Date(p.generated).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'})} · ${Object.keys(p.teams).length / 2} upcoming games` : ''; });
+if (new URLSearchParams(location.search).get('slate')) document.querySelector('[data-t=saved]').click();
 </script>
 </html>
