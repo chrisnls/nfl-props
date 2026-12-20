@@ -44,6 +44,10 @@ PARAMS = dict(learning_rate=0.04, num_leaves=15, min_data_in_leaf=60, feature_fr
 ROUNDS = 350
 CEIL_Q = 0.85
 SALARY_WEIGHT = 0.3
+FIELD_SIMS = 400          # simulated public lineups for the ownership estimate
+FIELD_NOISE = 0.30
+OWN_PENALTY = 0.35        # tournament score is cut by this x ownership (a 30%-owned player loses about 10%)
+OWN_CAP_FRAC = 0.75       # a lineup's total ownership may be at most this share of the field's average lineup
 
 
 def fd_points(s: pd.DataFrame) -> pd.Series:
@@ -188,7 +192,22 @@ def project_defense(stats, games, players, tg):
     return out
 
 
-def optimize(pool, score, prev, banned, stack=1, bring_back=False, max_overlap=6, te_flex=False):
+def estimate_ownership(pool, rng, n=FIELD_SIMS):
+    """No site publishes ownership before lock, so simulate the field: build `n` lineups the way the public does
+    (season averages and our projection, a bump for high-scoring games, lots of noise, usually a QB stack) and
+    count how often each player shows up. An estimate, not data."""
+    pub = np.array([(0.5 * p["fppg"] + 0.5 * p["proj"]) if p["played"] >= 4 else p["proj"] for p in pool])
+    pub = pub * np.array([1 + 0.15 * (p["implied"] - 22) / 10 if p["pos"] != "DEF" else 1.0 for p in pool])
+    counts = np.zeros(len(pool))
+    done = 0
+    for k in range(n):
+        idx = optimize(pool, pub * rng.normal(1.0, FIELD_NOISE, len(pool)), [], set(), stack=1 if k % 5 < 3 else 0, te_flex=True)
+        if idx:
+            counts[idx] += 1; done += 1
+    return counts / max(done, 1)
+
+
+def optimize(pool, score, prev, banned, stack=1, bring_back=False, max_overlap=6, te_flex=False, own=None, own_cap=None):
     """One lineup maximising `score` (array aligned with pool). Returns indices or None."""
     from scipy.optimize import Bounds, LinearConstraint, milp
     n = len(pool)
@@ -203,6 +222,8 @@ def optimize(pool, score, prev, banned, stack=1, bring_back=False, max_overlap=6
     for ps, a, b in (("QB", 1, 1), ("RB", 2, 3), ("WR", 3, 4), ("TE", 1, 2 if te_flex else 1), ("DEF", 1, 1)):
         con((pos == ps).astype(float), a, b)
     con(np.ones(n), 9, 9)
+    if own is not None and own_cap is not None:
+        con(np.asarray(own, float), 0, own_cap)                                    # total estimated ownership of the lineup
     for t in set(team):
         con((team == t).astype(float), 0, MAX_PER_TEAM)
         qb = ((team == t) & (pos == "QB")).astype(float)
@@ -358,6 +379,15 @@ def main():
     log(f"fanduel: pool {len(pool)} ({ {ps: sum(p['pos'] == ps for p in pool) for ps in ('QB', 'RB', 'WR', 'TE', 'DEF')} })")
     rng = np.random.default_rng(args.seed)
     mean = np.array([p["proj"] for p in pool]); ceil = np.array([p["ceil"] for p in pool])
+    own = own_cap = None
+    if args.mode == "gpp":
+        own = estimate_ownership(pool, rng)
+        field_avg = float((own ** 2).sum())               # expected total ownership of a random field lineup
+        own_cap = OWN_CAP_FRAC * field_avg
+        for p, o in zip(pool, own):
+            p["own"] = round(100 * float(o), 1)
+        top = sorted(pool, key=lambda p: -p["own"])[:8]
+        log(f"fanduel: estimated ownership, top: {[(p['name'], p['own']) for p in top]}; field lineup total {100 * field_avg:.0f}%, our cap {100 * own_cap:.0f}%")
     lineups, prev, counts = [], [], np.zeros(len(pool), int)
     max_exp = {"QB": max(2, math.ceil(args.n * 0.3)), "DEF": max(2, math.ceil(args.n * 0.4))}
     for k in range(args.n):
@@ -365,12 +395,12 @@ def main():
             score, stack, bb = mean.copy(), 0, False
         else:
             # tournament score: half expected, half ceiling, plus a little noise from lineup 2 on so they differ
-            score = 0.5 * mean + 0.5 * ceil
+            score = (0.5 * mean + 0.5 * ceil) * (1 - OWN_PENALTY * own)
             if k:
                 score = score * rng.normal(1.0, 0.07, len(pool))
             stack, bb = (2 if k % 2 else 1), (k % 3 == 2)
         banned = {i for i in range(len(pool)) if counts[i] >= max_exp.get(pool[i]["pos"], max(2, math.ceil(args.n * 0.5)))} if args.n > 1 else set()
-        idx = optimize(pool, score, prev, banned, stack, bb, te_flex=args.mode == "cash")
+        idx = optimize(pool, score, prev, banned, stack, bb, te_flex=args.mode == "cash", own=own, own_cap=own_cap)
         if idx is None:
             log(f"fanduel: lineup {k + 1} infeasible with these limits; stopping"); break
         prev.append(idx); counts[idx] += 1
@@ -378,10 +408,10 @@ def main():
         qb = next(pool[i] for i in idx if pool[i]["pos"] == "QB")
         st_ = [pool[i]["name"] for i in idx if pool[i]["team"] == qb["team"] and pool[i]["pos"] in ("WR", "TE")]
         back = [pool[i]["name"] for i in idx if pool[i]["team"] == qb["opp"] and pool[i]["pos"] != "DEF"]
-        lineups.append({"players": [{**{f: pool[i][f] for f in ("id", "name", "pos", "fd_team", "team", "opp", "salary", "proj", "ceil", "inj", "kick", "pid", "game_id", "week")}, "slot": sl}
+        lineups.append({"players": [{**{f: pool[i][f] for f in ("id", "name", "pos", "fd_team", "team", "opp", "salary", "proj", "ceil", "inj", "kick", "pid", "game_id", "week")}, "own": pool[i].get("own"), "slot": sl}
                                     for sl, i in zip(SLOTS, order)],
                         "salary": int(sum(pool[i]["salary"] for i in idx)), "proj": round(float(mean[idx].sum()), 1),
-                        "ceil": round(float(ceil[idx].sum()), 1),
+                        "ceil": round(float(ceil[idx].sum()), 1), "own": None if own is None else round(100 * float(own[idx].sum())),
                         "stack": f"{qb['name']} + {', '.join(st_)}" + (f" · bring-back {', '.join(back)}" if back else "")})
     slate = Path(args.players).stem.split("-players-list")[0][-40:]
     slate = re.sub(r"[^A-Za-z0-9_-]", "_", slate)
@@ -390,8 +420,8 @@ def main():
                       key=lambda x: -x["n"])
     payload = {"sport": "nfl", "site": "fanduel", "slate": slate, "mode": args.mode, "cap": CAP, "generated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="minutes"),
                "games": sorted({f"{p['fd_team']} vs {p['opp']}" for p in pool if tg[p["team"]].home_team == p["team"]}),
-               "lineups": lineups, "exposure": exposure,
-               "pool": sorted(({f: p[f] for f in ("id", "name", "pos", "fd_team", "team", "opp", "salary", "proj", "ceil", "value", "implied", "inj", "snap", "fppg", "pid", "game_id", "week")} for p in pool),
+               "lineups": lineups, "exposure": exposure, "field_own": None if own is None else round(100 * field_avg),
+               "pool": sorted(({f: p[f] for f in ("id", "name", "pos", "fd_team", "team", "opp", "salary", "proj", "ceil", "value", "implied", "inj", "snap", "fppg", "pid", "game_id", "week")} | {"own": p.get("own")} for p in pool),
                               key=lambda p: -p["proj"])}
     (OUT / "latest.json").write_text(json.dumps(payload, separators=(",", ":")))
     with open(OUT / "lineups.csv", "w", newline="") as fh:
