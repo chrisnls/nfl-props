@@ -25,6 +25,15 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){text-align:left}th
 .opts{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin:10px 0}.opts label{display:flex;gap:6px;align-items:center;font-size:13.5px;color:var(--ink2)}
 .games{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}.gchip{border:1px solid var(--line);border-radius:999px;padding:4px 11px;font-size:13px;cursor:pointer;user-select:none;color:var(--ink3)}
 .gchip.on{border-color:var(--gold);color:var(--gold2)}
+.pickwrap{flex:1 1 420px;display:flex;gap:10px;align-items:flex-start;min-width:0}.plabel{padding-top:9px;white-space:nowrap;color:var(--ink2,inherit)}
+.pick{position:relative;flex:1;min-width:0;display:flex;flex-wrap:wrap;gap:6px;align-items:center;border:1px solid var(--line);border-radius:10px;padding:5px 8px;background:rgba(255,255,255,.03)}
+.pick input.q{flex:1 1 140px;min-width:120px;border:0;background:transparent;color:inherit;font:inherit;padding:4px 2px;outline:none}
+.pick .chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--gold);color:var(--gold2);border-radius:999px;padding:2px 6px 2px 10px;font-size:13px;white-space:nowrap}
+.pick .chip button{border:0;background:transparent;color:inherit;cursor:pointer;font:inherit;padding:0 4px;line-height:1}
+.pick .chip input{width:52px;border:1px solid var(--line);border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:13px;padding:1px 4px}
+.pick .menu{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:30;background:var(--panel,#17171a);border:1px solid var(--line);border-radius:10px;max-height:300px;overflow:auto;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+.pick .menu div{padding:7px 11px;cursor:pointer;display:flex;justify-content:space-between;gap:12px;font-size:14px}
+.pick .menu div.hi,.pick .menu div:hover{background:rgba(255,255,255,.08)}.pick .menu .empty{cursor:default;color:var(--ink3)}
 .tabs{display:flex;gap:6px;margin:6px 0 2px}.tabb{border:0;background:transparent;color:var(--ink3);font:inherit;font-weight:600;padding:8px 12px;border-bottom:2px solid transparent;cursor:pointer}
 .tabb.on{color:var(--gold2);border-bottom-color:var(--gold)}
 input[type=number]{width:74px}input[type=checkbox]{accent-color:var(--gold);width:16px;height:16px;padding:0}
@@ -47,9 +56,9 @@ input[type=number]{width:74px}input[type=checkbox]{accent-color:var(--gold);widt
           <label>Contest type <select id="mode"><option value="gpp">Tournament (upside, contrarian)</option><option value="cash">Cash game (highest projection)</option></select></label>
           <label><input type="checkbox" id="allowQ"> Include questionable players</label>
         </div>
-        <div class="opts"><label style="flex:1 1 420px">Exclude players <input id="exclude" placeholder="names, separated by commas" style="flex:1"></label>
-          <label style="flex:1 1 420px">Must include <input id="lock" placeholder="names, separated by commas" style="flex:1"></label></div>
-        <div class="opts"><label style="flex:1 1 100%">Set a projection yourself <input id="override" placeholder="e.g. Sean Tucker 14, Tony Pollard 18  (use this when news changes a role and the model hasn't caught up)" style="flex:1"></label></div>
+        <div class="opts"><div class="pickwrap"><span class="plabel">Exclude players</span><div class="pick" id="exclude" data-ph="search a player to leave out"></div></div>
+          <div class="pickwrap"><span class="plabel">Must include</span><div class="pick" id="lock" data-ph="search a player to put in every lineup"></div></div></div>
+        <div class="opts"><div class="pickwrap" style="flex:1 1 100%"><span class="plabel">Set a projection yourself</span><div class="pick" id="override" data-num="1" data-ph="search a player, then type your points (use when news changes a role and the model hasn't caught up)"></div></div></div>
         <button class="btn" id="go">3. Generate lineups</button> <span class="muted small" id="status" style="margin-left:10px"></span>
       </div>
     </div>
@@ -136,6 +145,48 @@ const NBA_POS = ['PG', 'SG', 'SF', 'PF', 'C'], NBA_SLOTS = ['PG', 'SG', 'SF', 'P
 const NBA_NEED = {PG: 1, SG: 1, SF: 1, PF: 1, C: 1, 'G/F': 1, 'F/C': 1, UTIL: 2}, NBA_ORDER = Object.keys(NBA_NEED);
 const nbaSlots = el => [...el, ...(el.some(x => x !== 'C') ? ['G/F'] : []), ...(el.some(x => ['SF', 'PF', 'C'].includes(x)) ? ['F/C'] : []), 'UTIL'];
 const nbaElig = pos => { const t = (pos || '').toUpperCase().split(/[\/,\s]+/).flatMap(x => x === 'G' ? ['PG', 'SG'] : x === 'F' ? ['SF', 'PF'] : [x]); return NBA_POS.filter(x => t.includes(x)); };
+const PICKS = {exclude: [], lock: [], override: []};
+function initPickers() {
+  for (const id of Object.keys(PICKS)) {
+    const el = document.getElementById(id), num = !!el.dataset.num;
+    PICKS[id] = [];
+    el.innerHTML = `<input class="q" placeholder="${el.dataset.ph}" autocomplete="off"><div class="menu" hidden></div>`;
+    const q = el.querySelector('.q'), menu = el.querySelector('.menu');
+    let hi = 0, shown = [];
+    const chips = () => {
+      el.querySelectorAll('.chip').forEach(c => c.remove());
+      PICKS[id].forEach((x, i) => {
+        const c = document.createElement('span'); c.className = 'chip';
+        c.append(`${x.name} `); const sm = document.createElement('span'); sm.className = 'muted small'; sm.textContent = `${x.pos} ${x.team}`; c.append(sm);
+        if (num) { const n = document.createElement('input'); n.type = 'number'; n.min = 0; n.step = 0.5; n.placeholder = 'pts'; n.value = x.val ?? ''; n.oninput = () => x.val = +n.value || 0; c.append(n); setTimeout(() => { if (x.val == null) n.focus(); }); }
+        const b = document.createElement('button'); b.type = 'button'; b.textContent = '×'; b.title = 'Remove'; b.onclick = () => { PICKS[id].splice(i, 1); chips(); }; c.append(b);
+        el.insertBefore(c, q);
+      });
+      q.placeholder = PICKS[id].length ? 'add another…' : el.dataset.ph;
+    };
+    const draw = () => {
+      if (!ROWS) { menu.innerHTML = '<div class="empty">Choose a players list file first</div>'; menu.hidden = false; shown = []; return; }
+      const words = norm(q.value).split(' ').filter(Boolean), taken = new Set(PICKS[id].map(x => x.id));
+      shown = ROWS.filter(r => !taken.has(r.id) && !OUT_TAGS.has(r.inj) && words.every(w => (' ' + norm(r.name) + ' ' + r.fd_team.toLowerCase() + ' ' + r.pos.toLowerCase()).includes(' ' + w)))
+        .sort((a, b) => b.salary - a.salary).slice(0, 40);
+      hi = Math.min(hi, Math.max(0, shown.length - 1));
+      menu.innerHTML = shown.length ? shown.map((r, i) => `<div data-i="${i}" class="${i === hi ? 'hi' : ''}"><span>${r.name} <span class="muted small">${r.pos} · ${r.fd_team}${r.inj ? ' · ' + r.inj : ''}</span></span><span class="muted small">${money(r.salary)}</span></div>`).join('') : '<div class="empty">No player matches</div>';
+      menu.hidden = false;
+    };
+    const choose = i => { const r = shown[i]; if (!r) return; PICKS[id].push({id: r.id, name: r.name, pos: r.pos, team: r.fd_team}); q.value = ''; hi = 0; chips(); menu.hidden = true; if (!num) q.focus(); };
+    q.onfocus = draw; q.oninput = () => { hi = 0; draw(); };
+    q.onkeydown = e => {
+      if (e.key === 'ArrowDown') { hi = Math.min(hi + 1, shown.length - 1); draw(); e.preventDefault(); }
+      else if (e.key === 'ArrowUp') { hi = Math.max(hi - 1, 0); draw(); e.preventDefault(); }
+      else if (e.key === 'Enter') { if (!menu.hidden) choose(hi); e.preventDefault(); }
+      else if (e.key === 'Escape') menu.hidden = true;
+      else if (e.key === 'Backspace' && !q.value && PICKS[id].length) { PICKS[id].pop(); chips(); }
+    };
+    menu.onmousedown = e => { const d = e.target.closest('[data-i]'); if (d) { e.preventDefault(); choose(+d.dataset.i); } };
+    q.onblur = () => setTimeout(() => menu.hidden = true, 120);
+    el.onclick = e => { if (e.target === el) q.focus(); };
+  }
+}
 const norm = n => (n || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[.'’]/g, '').replace(/\b(jr|sr|ii|iii|iv|v)\b/g, '').replace(/[^a-z ]/g, ' ').split(/\s+/).filter(Boolean).join(' ');
 function parseCSV(text){
   const rows = []; let row = [], cur = '', q = false;
@@ -158,6 +209,7 @@ $('#file').onchange = async e => {
   const rows = parseCSV((await f.text()).replace(/^\ufeff/, ''));
   HEADER = rows[0]; const ix = Object.fromEntries(HEADER.map((h, i) => [h, i]));
   if (ix.Id == null || ix.Salary == null || ix.Nickname == null) { $('#fileInfo').textContent = "That doesn't look like a FanDuel players list (no Id / Nickname / Salary columns)."; return; }
+  initPickers();
   SINGLE = HEADER.some(h => /^MVP/i.test(h));
   NBA = rows.slice(1, 60).some(r => nbaElig(r[ix.Position]).some(x => x !== 'C'));
   const fix = NBA ? NBA_FIX : TEAM_FIX;
@@ -318,9 +370,8 @@ $('#go').onclick = async () => {
   try {
     status.textContent = 'Loading the optimizer…';
     if (!HIGHS) HIGHS = await Module({locateFile: f => 'vendor/highs/' + f});
-    const names = v => v.split(',').map(x => x.trim()).filter(Boolean);
-    const opts = {n: Math.max(1, Math.min(50, +$('#nLu').value || 10)), mode: $('#mode').value, allowQ: $('#allowQ').checked, exclude: names($('#exclude').value), lock: names($('#lock').value), over: {}};
-    for (const x of names($('#override').value)) { const m = x.match(/^(.*?)[\s=:]+(\d+(?:\.\d+)?)$/); if (m) opts.over[norm(m[1])] = +m[2]; }
+    const opts = {n: Math.max(1, Math.min(50, +$('#nLu').value || 10)), mode: $('#mode').value, allowQ: $('#allowQ').checked, exclude: PICKS.exclude.map(x => x.name), lock: PICKS.lock.map(x => x.name), over: {}};
+    for (const x of PICKS.override) if (x.val > 0) opts.over[norm(x.name)] = +x.val;
     const pool = buildPool(opts), n = pool.length;
     if (n < (SINGLE ? 6 : NBA ? 14 : 12)) { status.textContent = `Only ${n} players have projections for the selected games, not enough to build a lineup.`; return; }
     const must = opts.lock.map(nm => pool.findIndex(p => norm(p.name) === norm(nm))).filter(i => i >= 0);
@@ -402,5 +453,6 @@ Promise.all([J('data/fanduel/proj_nfl.json'), J('data/fanduel/proj_nba.json')]).
   const ng = p => new Set(Object.values(p.teams).map(x => x.game_id)).size;
   $('#meta').textContent = [a && `NFL projections ${t(a)} (${ng(a)} games)`, b && `NBA ${t(b)} (${ng(b)} games)`].filter(Boolean).join(' · '); });
 if (new URLSearchParams(location.search).get('slate')) document.querySelector('[data-t=saved]').click();
+initPickers();
 </script>
 </html>
