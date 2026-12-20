@@ -29,15 +29,25 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){text-align:left}th
 <script>
 const $ = s => document.querySelector(s);
 const money = n => '$' + n.toLocaleString();
-Promise.all([fetch('data/fanduel/latest.json?v=' + Date.now()).then(r => r.json()),
-  fetch('data/fanduel/graded.json?v=' + Date.now()).then(r => r.ok ? r.json() : null).catch(() => null)]).then(([D, G]) => {
-  if (G && G.slate !== D.slate) G = null;
-  $('#meta').textContent = `NFL · ${D.games.length} games · ${D.mode === 'gpp' ? 'tournament' : 'cash'} build · generated ${new Date(D.generated).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}`;
+const J = u => fetch(u + '?v=' + Date.now()).then(r => r.ok ? r.json() : null).catch(() => null);
+let SLATES = [];
+J('data/fanduel/index.json').then(ix => {
+  SLATES = ix || [];
+  if (!SLATES.length) { $('#app').innerHTML = '<div class="panel">No lineups built yet.</div>'; return; }
+  const want = new URLSearchParams(location.search).get('slate');
+  show(SLATES.find(x => x.id === want) ? want : SLATES[0].id);
+});
+function show(id){
+  Promise.all([J(`data/fanduel/slates/${id}.json`), J(`data/fanduel/slates/${id}.graded.json`)]).then(([D, G]) => {
+  if (!D) { $('#app').innerHTML = '<div class="panel">Could not load that slate.</div>'; return; }
+  const single = D.format === 'single';
+  history.replaceState(null, '', '?slate=' + id);
+  $('#meta').textContent = `NFL · ${single ? 'single game' : D.games.length + ' games'} · ${D.mode === 'gpp' ? 'tournament' : 'cash'} build · generated ${new Date(D.generated).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}`;
   const act = (i, j) => { const a = G && G.lineups[i] && G.lineups[i].players[j].actual; return a == null ? '' : `<td class="num" style="color:var(--gold2)">${a.toFixed(1)}</td>`; };
   const gl = i => G && G.lineups[i];
   const lu = (l, i) => `<div class="lu"><h3>Lineup ${i + 1}<span>${money(l.salary)} · proj ${l.proj}${gl(i) ? (gl(i).actual != null ? ` · <b style="color:var(--gold2)">scored ${gl(i).actual.toFixed(1)}</b>` : ` · ${gl(i).partial.toFixed(1)} so far`) : ' · ceiling ' + l.ceil}</span></h3>
-    <div class="muted small" style="margin-bottom:4px">Stack: ${l.stack}${l.own != null ? ` · est. ownership ${l.own}% (typical lineup ${D.field_own}%)` : ''}</div>
-    <table>${l.players.map(p => `<tr><td class="slot">${p.slot}</td><td>${p.name}${p.inj ? `<span class="tag">${p.inj}</span>` : ''} <span class="muted small">${p.fd_team} v ${p.opp}</span></td>
+    <div class="muted small" style="margin-bottom:4px">${single ? '' : 'Stack: '}${l.stack}${l.own != null ? ` · est. ownership ${l.own}% (typical lineup ${D.field_own}%)` : ''}</div>
+    <table>${l.players.map(p => `<tr><td class="slot">${p.slot.startsWith('MVP') ? '<b style="color:var(--gold2)">MVP</b>' : p.slot === 'AnyFLEX' ? p.pos : p.slot}</td><td>${p.name}${p.inj ? `<span class="tag">${p.inj}</span>` : ''} <span class="muted small">${p.fd_team} v ${p.opp}</span></td>
       <td class="num">${money(p.salary)}</td><td class="num">${p.proj.toFixed(1)}</td>${p.own != null ? `<td class="num muted" title="estimated ownership">${Math.round(p.own)}%</td>` : ''}${act(i, l.players.indexOf(p))}</tr>`).join('')}</table></div>`;
   const A = G && G.accuracy;
   const graded = !G ? '' : `<div class="panel"><b>Results${G.pending_games.length ? ` (${G.pending_games.length} games still to finish)` : ''}</b>
@@ -46,17 +56,19 @@ Promise.all([fetch('data/fanduel/latest.json?v=' + Date.now()).then(r => r.json(
     ${G.top_scorers ? `<div class="muted small" style="margin-top:6px">Top scorers: ${G.top_scorers.slice(0, 10).map(t => `${t.in_lineups ? '<b style="color:var(--good)">' : '<span>'}${t.name} ${t.actual.toFixed(1)}${t.in_lineups ? '</b>' : '</span>'}`).join(' · ')} <span class="muted">(green = in our lineups)</span></div>` : ''}</div>`;
   $('#app').innerHTML = `
     <div class="panel">
-      <a class="btn" href="data/fanduel/lineups.csv" download="fanduel-lineups.csv">Download upload file (CSV)</a>
+      <div style="margin-bottom:10px"><select id="slateSel" style="font:inherit;color:var(--ink);background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px 10px">${SLATES.map(x => `<option value="${x.id}" ${x.id === id ? 'selected' : ''}>${x.label} · ${x.n} lineups</option>`).join('')}</select></div>
+      <a class="btn" href="data/fanduel/slates/${id}.csv" download="fanduel-lineups-${id}.csv">Download upload file (CSV)</a>
       <span class="muted small" style="margin-left:10px">On FanDuel's contest page: <b>Upload lineups from CSV</b> → choose this file. Check the lineups there before entering.</span>
-      <p class="muted small" style="margin:12px 0 0">Each lineup is the best legal roster the optimizer can find under the ${money(D.cap)} cap for its scoring target. Tournament builds score players on a mix of expected points and ceiling (a good-day score), pair the quarterback with at least one of his receivers, never use a quarterback or running back facing your own defense, and keep lineups different from each other (at most 6 shared players, no player in more than half). Projections come from a model trained on six seasons, averaged with each player's season average and pulled 30% toward what his salary implies. Questionable players are left out.</p>
-      ${D.field_own != null ? `<p class="muted small" style="margin:8px 0 0"><b>Ownership is estimated, not real data.</b> FanDuel doesn't publish it before lock, so the tool simulates 400 lineups the way the public builds them (season averages, popular high-scoring games, quarterback stacks) and counts how often each player appears. Popular players are marked down in the tournament score (a 30%-owned player loses about 10%), and each lineup's total ownership is capped at three quarters of a typical lineup's. The % next to each player is that estimate.</p>` : ''}
+      ${single ? `<p class="muted small" style="margin:12px 0 0">Single game: one <b>MVP</b> (1.5× points at 1.5× salary) and five AnyFLEX from the one game, under the ${money(D.cap)} cap, with at least one player from each team. The MVP's salary and projection below already include the 1.5×. Only quarterbacks, running backs, receivers and tight ends are used at MVP; no defense is paired with the quarterback it faces. Lineups share at most 4 of 6 players, and no player is MVP in more than 3. Kickers are projected from their season average and their team's expected points.</p>` : ''}
+      <p class="muted small" style="margin:12px 0 0" ${single ? 'hidden' : ''}>Each lineup is the best legal roster the optimizer can find under the ${money(D.cap)} cap for its scoring target. Tournament builds score players on a mix of expected points and ceiling (a good-day score), pair the quarterback with at least one of his receivers, never use a quarterback or running back facing your own defense, and keep lineups different from each other (at most 6 shared players, no player in more than half). Projections come from a model trained on six seasons, averaged with each player's season average and pulled 30% toward what his salary implies. Questionable players are left out.</p>
+      ${D.field_own != null ? `<p class="muted small" style="margin:8px 0 0"><b>Ownership is estimated, not real data.</b> FanDuel doesn't publish it before lock, so the tool simulates 400 lineups the way the public builds them (season averages, popular high-scoring games, quarterback stacks) and counts how often each player appears. Popular players are marked down in the tournament score (a 30%-owned player loses about 10%)${single ? ', and a popular MVP is marked down more, since the MVP choice is what separates lineups in a one-game contest. The % next to the MVP is how much of the field is estimated to have him at MVP' : ", and each lineup's total ownership is capped at three quarters of a typical lineup's"}. The % next to each player is that estimate.</p>` : ''}
       <p class="warn" style="margin:8px 0 0">New and unproven: on held-out weeks the projections were only slightly better than plain season averages (clearly better for quarterbacks). Check inactives about 90 minutes before kickoff: a scratched player scores zero.</p>
     </div>
     ${graded}
     <div class="grid">${D.lineups.map(lu).join('')}</div>
     <div class="sec">Exposure — how many of the ${D.lineups.length} lineups each player is in</div>
     <div class="panel small">${D.exposure.map(e => `${e.name} <span class="muted">${e.pos} ${e.team}</span> <b>${e.n}</b>`).join(' · ')}</div>
-    <div class="sec">Player pool and projections</div>
+    <div class="sec">Player pool and projections${single ? ' (before the MVP 1.5×)' : ''}</div>
     <div class="panel"><input id="q" placeholder="Search player or team" style="width:260px;margin-bottom:8px">
       <table id="pool"></table></div>`;
   const draw = () => { const q = $('#q').value.toLowerCase();
@@ -64,6 +76,9 @@ Promise.all([fetch('data/fanduel/latest.json?v=' + Date.now()).then(r => r.json(
       D.pool.filter(p => !q || (p.name + ' ' + p.fd_team + ' ' + p.pos).toLowerCase().includes(q)).slice(0, 150).map(p => `<tr><td>${p.pos}</td><td>${p.name} <span class="muted small">${p.fd_team} v ${p.opp}</span></td>
       <td class="num">${money(p.salary)}</td><td class="num">${p.proj.toFixed(1)}</td><td class="num">${p.ceil.toFixed(1)}</td><td class="num">${p.value.toFixed(2)}</td><td class="num">${p.fppg.toFixed(1)}</td><td class="num">${p.implied}</td><td class="num">${p.own != null ? p.own.toFixed(0) + '%' : '—'}</td></tr>`).join(''); };
   $('#q').oninput = draw; draw();
-}).catch(() => { $('#app').innerHTML = '<div class="panel">No lineups built yet. Run <code>python pipeline/fanduel.py --players &lt;FanDuel players-list.csv&gt;</code>.</div>'; });
+  $('#slateSel').onchange = e => show(e.target.value);
+  });
+}
+Promise.resolve().catch(() => { $('#app').innerHTML = '<div class="panel">No lineups built yet. Run <code>python pipeline/fanduel.py --players &lt;FanDuel players-list.csv&gt;</code>.</div>'; });
 </script>
 </html>

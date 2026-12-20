@@ -80,7 +80,7 @@ def read_players(path: Path) -> list[dict]:
         opp = TEAM_FIX.get(r["Opponent"], r["Opponent"])
         rows.append({"id": r["Id"], "pos": "DEF" if r["Position"] == "D" else r["Position"], "name": r["Nickname"], "team": team, "opp": opp,
                      "fd_team": r["Team"], "salary": int(r["Salary"]), "fppg": float(r["FPPG"] or 0), "played": int(r["Played"] or 0),
-                     "inj": r.get("Injury Indicator") or "", "inj_note": r.get("Injury Details") or ""})
+                     "inj": r.get("Injury Indicator") or "", "inj_note": r.get("Injury Details") or "", "single": "MVP 1.5x Salary" in r})
     return rows
 
 
@@ -257,6 +257,35 @@ def arrange(pool, idx, kick):
     return by["QB"] + by["RB"] + by["WR"] + by["TE"] + [flex] + by["DEF"]
 
 
+def slate_id(path) -> str:
+    m = re.search(r"-(\d{4,})-players-list", Path(path).name)
+    return m.group(1) if m else re.sub(r"[^A-Za-z0-9_-]", "_", Path(path).stem)[-40:]
+
+
+def save_slate(payload: dict, header: list[str]) -> None:
+    """Each contest's lineups live in site/data/fanduel/slates/<id>.json (+ .csv for upload); index.json lists them."""
+    d = OUT / "slates"
+    d.mkdir(parents=True, exist_ok=True)
+    sid = payload["slate"]
+    (d / f"{sid}.json").write_text(json.dumps(payload, separators=(",", ":")))
+    with open(d / f"{sid}.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(header)
+        for lu in payload["lineups"]:
+            w.writerow([p["id"] for p in lu["players"]])
+    (d / f"{sid}.graded.json").unlink(missing_ok=True)          # new lineups: old grades no longer apply
+    ix = OUT / "index.json"
+    idx = [x for x in (json.loads(ix.read_text()) if ix.exists() else []) if x["id"] != sid]
+    idx.insert(0, {"id": sid, "label": payload["label"], "format": payload["format"], "generated": payload["generated"], "n": len(payload["lineups"])})
+    ix.write_text(json.dumps(idx[:40], separators=(",", ":")))
+
+
+def kicker_points(s: pd.DataFrame) -> pd.Series:
+    z = lambda c: s[c].fillna(0) if c in s else 0
+    return (3 * (z("fg_made_0_19") + z("fg_made_20_29") + z("fg_made_30_39")) + 4 * z("fg_made_40_49")
+            + 5 * (z("fg_made_50_59") + z("fg_made_60_")) + z("pat_made"))
+
+
 def defense_actuals(stats, games):
     """{(game_id, team): FanDuel defense points} for finished games."""
     d = stats.groupby(["game_id", "team"], as_index=False).agg(
@@ -269,13 +298,17 @@ def defense_actuals(stats, games):
 
 
 def grade():
-    """Score the saved lineups against what the players actually did. Writes site/data/fanduel/graded.json."""
-    D = json.loads((OUT / "latest.json").read_text())
+    """Score every saved slate against what the players actually did -> slates/<id>.graded.json."""
+    ix = OUT / "index.json"
+    slates = json.loads(ix.read_text()) if ix.exists() else []
     stats = pd.read_csv(download("stats", f"{NFLVERSE}/stats_player/stats_player_week_{SEASON}.csv", 0.5), low_memory=False)
     games = pd.read_csv(download("games", build.SOURCES["games"], 0.5), low_memory=False)
     stats["fd"] = fd_points(stats)
+    stats["kfd"] = kicker_points(stats)
     done = set(games[games.home_score.notna()].game_id) & set(stats.game_id)
-    off = {(r.player_id, r.game_id): float(r.fd) for r in stats[stats.game_id.isin(done)].itertuples()}
+    st_done = stats[stats.game_id.isin(done)]
+    off = {(r.player_id, r.game_id): float(r.fd) for r in st_done.itertuples()}
+    kick = {(r.player_id, r.game_id): float(r.kfd) for r in st_done[st_done.position == "K"].itertuples()}
     dfd = defense_actuals(stats, games)
 
     def actual(p):
@@ -283,37 +316,56 @@ def grade():
             return None                       # game not final / stats not in yet
         if p["pos"] == "DEF":
             return dfd.get((p["game_id"], p["team"]))
+        if p["pos"] == "K":
+            return round(kick.get((p["pid"], p["game_id"]), 0.0), 2)
         return round(off.get((p["pid"], p["game_id"]), 0.0), 2)          # no stat line = didn't play = 0
-    pool = D["pool"]
-    for p in pool:
-        p["actual"] = actual(p)
-    got = [p for p in pool if p["actual"] is not None]
-    pending = sorted({p["game_id"] for p in pool if p["actual"] is None})
-    lus = []
-    for l in D["lineups"]:
-        acts = [actual(p) for p in l["players"]]
-        lus.append({"proj": l["proj"], "ceil": l["ceil"], "actual": None if any(a is None for a in acts) else round(sum(acts), 2),
-                    "partial": round(sum(a for a in acts if a is not None), 2), "left": sum(a is None for a in acts),
-                    "players": [{"slot": p["slot"], "name": p["name"], "pos": p["pos"], "salary": p["salary"], "proj": p["proj"], "actual": a}
-                                for p, a in zip(l["players"], acts)]})
-    out = {"slate": D["slate"], "graded": dt.datetime.now(dt.timezone.utc).isoformat(timespec="minutes"), "pending_games": pending, "lineups": lus}
-    if got:
-        a = np.array([p["actual"] for p in got]); m = np.array([p["proj"] for p in got]); f = np.array([p["fppg"] for p in got])
-        out["accuracy"] = {"n": len(got), "mae_proj": round(float(np.abs(a - m).mean()), 2), "mae_fppg": round(float(np.abs(a - f).mean()), 2),
-                           "corr_proj": round(float(np.corrcoef(a, m)[0, 1]), 3), "corr_fppg": round(float(np.corrcoef(a, f)[0, 1]), 3),
-                           "above_ceiling_pct": round(100 * float(np.mean(a > np.array([p["ceil"] for p in got]))), 1)}
-        out["top_scorers"] = [{k: p[k] for k in ("name", "pos", "fd_team", "salary", "proj", "actual")} for p in sorted(got, key=lambda p: -p["actual"])[:15]]
-        in_lineups = {p["name"] for l in D["lineups"] for p in l["players"]}
-        for t in out["top_scorers"]:
-            t["in_lineups"] = t["name"] in in_lineups
-        if not pending:      # the best lineup anyone could have built, for scale
-            idx = optimize(got, a, [], set(), stack=0, te_flex=True)
-            if idx:
-                out["perfect"] = {"score": round(float(a[idx].sum()), 1), "players": [f"{got[i]['pos']} {got[i]['name']} ({got[i]['actual']:.1f})" for i in idx]}
-    (OUT / "graded.json").write_text(json.dumps(out, separators=(",", ":")))
-    for i, l in enumerate(lus, 1):
-        log(f"#{i} projected {l['proj']} -> " + (f"actual {l['actual']}" if l["actual"] is not None else f"{l['partial']} so far, {l['left']} players left"))
-    log(f"fanduel grade: accuracy {out.get('accuracy')} pending games {pending} perfect {out.get('perfect', {}).get('score')}")
+    for sl in slates:
+        path = OUT / "slates" / f"{sl['id']}.json"
+        gpath = OUT / "slates" / f"{sl['id']}.graded.json"
+        if not path.exists():
+            continue
+        if gpath.exists() and not json.loads(gpath.read_text()).get("pending_games"):
+            continue                          # already final
+        D = json.loads(path.read_text())
+        single = D.get("format") == "single"
+        pool = D["pool"]
+        for p in pool:
+            p["actual"] = actual(p)
+        got = [p for p in pool if p["actual"] is not None]
+        pending = sorted({p["game_id"] for p in pool if p["actual"] is None})
+        mult = lambda p: 1.5 if p["slot"].startswith("MVP") else 1.0
+        lus = []
+        for l in D["lineups"]:
+            acts = [None if actual(p) is None else round(actual(p) * mult(p), 2) for p in l["players"]]
+            lus.append({"proj": l["proj"], "ceil": l["ceil"], "actual": None if any(a is None for a in acts) else round(sum(acts), 2),
+                        "partial": round(sum(a for a in acts if a is not None), 2), "left": sum(a is None for a in acts),
+                        "players": [{"slot": p["slot"], "name": p["name"], "pos": p["pos"], "salary": p["salary"], "proj": p["proj"], "actual": a}
+                                    for p, a in zip(l["players"], acts)]})
+        out = {"slate": D["slate"], "graded": dt.datetime.now(dt.timezone.utc).isoformat(timespec="minutes"), "pending_games": pending, "lineups": lus}
+        if len(got) >= 5:
+            a = np.array([p["actual"] for p in got]); m = np.array([p["proj"] for p in got]); f = np.array([p["fppg"] for p in got])
+            out["accuracy"] = {"n": len(got), "mae_proj": round(float(np.abs(a - m).mean()), 2), "mae_fppg": round(float(np.abs(a - f).mean()), 2),
+                               "corr_proj": round(float(np.corrcoef(a, m)[0, 1]), 3), "corr_fppg": round(float(np.corrcoef(a, f)[0, 1]), 3),
+                               "above_ceiling_pct": round(100 * float(np.mean(a > np.array([p["ceil"] for p in got]))), 1)}
+            out["top_scorers"] = [{k: p[k] for k in ("name", "pos", "fd_team", "salary", "proj", "actual")} for p in sorted(got, key=lambda p: -p["actual"])[:15]]
+            in_lineups = {p["name"] for l in D["lineups"] for p in l["players"]}
+            for t in out["top_scorers"]:
+                t["in_lineups"] = t["name"] in in_lineups
+            if not pending:      # the best lineup anyone could have built, for scale
+                if single:
+                    import fanduel_single
+                    best = fanduel_single.optimize(got, a, a, [], {})
+                    if best:
+                        out["perfect"] = {"score": round(1.5 * a[best[0]] + float(a[best[1]].sum()), 1),
+                                          "players": [f"MVP {got[best[0]]['name']} ({1.5 * a[best[0]]:.1f})"] + [f"{got[i]['name']} ({a[i]:.1f})" for i in best[1]]}
+                else:
+                    idx = optimize(got, a, [], set(), stack=0, te_flex=True)
+                    if idx:
+                        out["perfect"] = {"score": round(float(a[idx].sum()), 1), "players": [f"{got[i]['pos']} {got[i]['name']} ({got[i]['actual']:.1f})" for i in idx]}
+        gpath.write_text(json.dumps(out, separators=(",", ":")))
+        log(f"fanduel grade {sl['id']} ({sl['label']}): " + " | ".join(
+            (f"{l['actual']}" if l["actual"] is not None else f"{l['partial']} so far ({l['left']} left)") for l in lus)
+            + f" | accuracy {out.get('accuracy')} | pending {len(pending)} games | perfect {out.get('perfect', {}).get('score')}")
 
 
 def main():
@@ -328,6 +380,9 @@ def main():
     if args.grade:
         return grade()
     players = read_players(Path(args.players))
+    if players and players[0].get("single"):
+        import fanduel_single
+        return fanduel_single.build(args, players)
     stats, snaps, games = load()
     tg = slate_games(players, games)
     log(f"fanduel: {len(players)} players, {len(tg) // 2} games, week {int(next(iter(tg.values())).week)}")
@@ -413,24 +468,19 @@ def main():
                         "salary": int(sum(pool[i]["salary"] for i in idx)), "proj": round(float(mean[idx].sum()), 1),
                         "ceil": round(float(ceil[idx].sum()), 1), "own": None if own is None else round(100 * float(own[idx].sum())),
                         "stack": f"{qb['name']} + {', '.join(st_)}" + (f" · bring-back {', '.join(back)}" if back else "")})
-    slate = Path(args.players).stem.split("-players-list")[0][-40:]
-    slate = re.sub(r"[^A-Za-z0-9_-]", "_", slate)
-    OUT.mkdir(parents=True, exist_ok=True)
+    slate = slate_id(args.players)
     exposure = sorted(({"name": pool[i]["name"], "pos": pool[i]["pos"], "team": pool[i]["fd_team"], "n": int(counts[i])} for i in range(len(pool)) if counts[i]),
                       key=lambda x: -x["n"])
-    payload = {"sport": "nfl", "site": "fanduel", "slate": slate, "mode": args.mode, "cap": CAP, "generated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="minutes"),
+    day = min(p["kick"] for p in pool)[:10]
+    payload = {"sport": "nfl", "site": "fanduel", "slate": slate, "format": "classic", "label": f"Main slate · {len(tg) // 2} games · {day}", "mode": args.mode, "cap": CAP, "generated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="minutes"),
                "games": sorted({f"{p['fd_team']} vs {p['opp']}" for p in pool if tg[p["team"]].home_team == p["team"]}),
                "lineups": lineups, "exposure": exposure, "field_own": None if own is None else round(100 * field_avg),
                "pool": sorted(({f: p[f] for f in ("id", "name", "pos", "fd_team", "team", "opp", "salary", "proj", "ceil", "value", "implied", "inj", "snap", "fppg", "pid", "game_id", "week")} | {"own": p.get("own")} for p in pool),
                               key=lambda p: -p["proj"])}
-    (OUT / "latest.json").write_text(json.dumps(payload, separators=(",", ":")))
-    with open(OUT / "lineups.csv", "w", newline="") as fh:
-        w = csv.writer(fh); w.writerow(SLOTS)
-        for lu in lineups:
-            w.writerow([p["id"] for p in lu["players"]])
+    save_slate(payload, SLOTS)
     for i, lu in enumerate(lineups, 1):
         log(f"#{i} ${lu['salary']} proj {lu['proj']} ceil {lu['ceil']} | " + ", ".join(f"{p['slot']} {p['name']}" for p in lu["players"]))
-    log(f"fanduel: wrote {len(lineups)} lineups -> {OUT / 'latest.json'} and lineups.csv")
+    log(f"fanduel: wrote {len(lineups)} lineups for slate {slate}")
 
 
 if __name__ == "__main__":
