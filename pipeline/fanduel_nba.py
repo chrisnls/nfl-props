@@ -147,14 +147,39 @@ def publish(assume_out=()):
                 players.append({"n": v2_nfl._norm(r["name"]), "name": r["name"], "team": r.team, "pid": str(int(aid)),
                                 "m": round(float(a), 2), "c": round(float(max(a, b)), 2), "min": None if mins != mins else round(float(mins), 1),
                                 "boost": round(float(a - a0), 1), "miss_min": round(float(mmiss))})
+    # Blend with tonight's prop lines where a player has them. On 2,847 player-games over 36 nights
+    # (pipeline/research/fd_market_nba.py) the model and a line-based score each missed by 7.93 points; blended they
+    # missed by 7.86. Small, but the lines also carry late news the injury report hasn't caught up with.
+    n_mk = 0
+    try:
+        board = json.loads((nba.ROOT / "site" / "data" / "nba" / "props.json").read_text())
+        gids = {v["game_id"] for v in teams.values()}
+        lines = {}
+        for q in board.get("props", []) if board.get("mode") == "live" else []:
+            if str(q.get("game")) in gids and q.get("line") is not None and q["market"] in ("player_points", "player_rebounds", "player_assists", "player_points_rebounds_assists"):
+                lines.setdefault(str(q["pid"]), {})[q["market"]] = q["line"]
+        for x in players:
+            r = lines.get(x["pid"])
+            if not r:
+                continue
+            if all(k in r for k in ("player_points", "player_rebounds", "player_assists")):
+                M = r["player_points"] + 1.2 * r["player_rebounds"] + 1.5 * r["player_assists"]
+            elif "player_points_rebounds_assists" in r:
+                M = 1.12 * r["player_points_rebounds_assists"]
+            else:
+                continue
+            new = 1.81 + 0.47 * M + 0.535 * x["m"]
+            x["c"] = round(x["c"] + new - x["m"], 2); x["m"] = round(new, 2); x["mk"] = 1; n_mk += 1
+    except Exception as e:
+        log(f"fanduel nba publish: prop lines unavailable ({e})")
     names = last["name"].to_dict()
-    out = {"generated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="minutes"), "season": nba.SEASON, "sport": "nba", "teams": teams, "players": players,
+    out = {"market_n": n_mk, "generated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="minutes"), "season": nba.SEASON, "sport": "nba", "teams": teams, "players": players,
            "injuries_ok": bool(inj.get("ok")), "out": out_list,
            "missing": {t: [names.get(a, str(a)) for a in ids] for t, ids in missing.items() if ids}}
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "proj_nba.json").write_text(json.dumps(out, separators=(",", ":")))
     top = sorted(players, key=lambda x: -x["boost"])[:6]
-    log(f"fanduel nba publish: {len(players)} players, {len(teams) // 2} games; injury report {'ok' if inj.get('ok') else 'UNAVAILABLE'}, {len(out_list)} out; "
+    log(f"fanduel nba publish: {len(players)} players ({n_mk} blended with prop lines), {len(teams) // 2} games; injury report {'ok' if inj.get('ok') else 'UNAVAILABLE'}, {len(out_list)} out; "
         f"biggest boosts: {[(x['name'], x['boost']) for x in top]}")
 
 

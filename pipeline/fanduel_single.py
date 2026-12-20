@@ -73,6 +73,7 @@ def build(args, players):
     gm = next(iter(tg.values()))
     log(f"fanduel single-game: {gm.away_team} @ {gm.home_team}, week {int(gm.week)}, {len(players)} players")
     proj, _ = F.project_offense(stats, snaps, games, players, tg)
+    mk = F.apply_market(proj, tg)
     dproj = F.project_defense(stats, games, players, tg)
     kick_ids = stats[(stats.season == SEASON) & (stats.position == "K")].sort_values("week").groupby("player_id").player_display_name.last()
     kick_by_name = {v2_nfl._norm(nm): pid for pid, nm in kick_ids.items()}
@@ -91,7 +92,7 @@ def build(args, players):
             c = m + 4.5
         else:
             m, c, _ = proj.get(p.get("pid"), (0, 0, None))
-            if p["pos"] in ("RB", "WR", "TE") and p["played"] >= 4 and m > 0:
+            if p["pos"] in ("RB", "WR", "TE") and p["played"] >= 4 and m > 0 and p.get("pid") not in mk:
                 r = c / m
                 m = 0.5 * m + 0.5 * p["fppg"]; c = m * r
         if m < 0.5:

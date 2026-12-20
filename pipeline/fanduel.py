@@ -212,6 +212,58 @@ def project_offense(stats, snaps, games, players, tg, with_absences=True):
     return proj, (s, cols)
 
 
+# Sportsbook prop lines -> FanDuel points. On weeks 9-15 (1,323 player-games, pipeline/research/fd_market_nfl.py) a
+# score built from the week's lines missed by 4.58 points on average vs 4.75 for our model and 4.91 for season
+# averages (RB 4.70 vs 5.12), and adding the model on top of the lines gained nothing except at QB. The books
+# have already read the injury report and the depth chart, which is exactly what the model can't see.
+MARKET_W = {"player_pass_yds": 0.04, "player_pass_tds": 4, "player_rush_yds": 0.1, "player_reception_yds": 0.1, "player_receptions": 0.5}
+MARKET_CORE = {"QB": "player_pass_yds", "RB": "player_rush_yds", "WR": "player_reception_yds", "TE": "player_reception_yds"}
+MARKET_FIT = {"QB": (3.49, 0.81), "RB": (0.25, 1.16), "WR": (1.66, 0.98), "TE": (1.73, 0.75)}     # actual = a + b * line score
+MARKET_QB_MODEL = 0.5         # QBs: lines carry no rushing, and the model was as good as the lines -> average the two
+
+
+def market_scores(game_ids) -> dict:
+    """{player_id: FanDuel points implied by the current board's prop lines} for players in these games who have
+    their position's core line (QB pass yards, RB rush yards, WR/TE receiving yards)."""
+    try:
+        board = json.loads((ROOT / "site" / "data" / "props.json").read_text())
+    except Exception:
+        return {}
+    if board.get("mode") != "live":
+        return {}
+    rows = {}
+    for q in board.get("props", []):
+        if q.get("game") not in game_ids:
+            continue
+        r = rows.setdefault(q["pid"], {"pos": q.get("pos")})
+        if q["market"] in MARKET_W and q.get("line") is not None:
+            r[q["market"]] = q["line"]
+        elif q["market"] == "player_anytime_td" and q.get("over"):
+            o = q["over"]
+            r["td"] = -math.log(1 - min(0.9, (100 / (o + 100) if o > 0 else -o / (-o + 100)) * 0.88))     # one-sided price: strip ~12% vig
+    out = {}
+    for pid, r in rows.items():
+        if r["pos"] in MARKET_FIT and MARKET_CORE[r["pos"]] in r:
+            a, b = MARKET_FIT[r["pos"]]
+            out[pid] = (max(0.0, a + b * (sum(w * r[k] for k, w in MARKET_W.items() if k in r) + 6 * r.get("td", 0.0))), r["pos"])
+    return out
+
+
+def apply_market(proj: dict, tg: dict) -> set:
+    """Replace the model's projection with the prop-line projection wherever lines exist (QBs: average the two).
+    The ceiling keeps the model's ceiling-to-mean ratio. Returns the player ids that now run on lines."""
+    mk = market_scores({g.game_id for g in tg.values()})
+    used = set()
+    for pid, (ms, pos) in mk.items():
+        m, c, snap = proj.get(pid, (0.0, 0.0, None))
+        ratio = min(1.8, c / m) if m > 1 else 1.6
+        new = MARKET_QB_MODEL * m + (1 - MARKET_QB_MODEL) * ms if (pos == "QB" and m > 0) else ms
+        proj[pid] = (new, new * ratio, snap)
+        used.add(pid)
+    log(f"fanduel: {len(used)} players projected from sportsbook prop lines" if used else "fanduel: no live prop lines for these games; model projections only")
+    return used
+
+
 def project_defense(stats, games, players, tg):
     """Team defense: FanDuel points from sacks/turnovers/TDs + points allowed, explained by the opponent's implied
     points and both teams' recent defensive scoring. Small linear model."""
@@ -472,16 +524,18 @@ def publish():
             p["inj"] = "O"
     tg = slate_games(players, games)
     proj, _ = project_offense(stats, snaps, games, players, tg)
+    mk = apply_market(proj, tg)
     dproj = project_defense(stats, games, players, tg)
     kickers = stats[(stats.season == SEASON) & (stats.position == "K")].sort_values("week").groupby("player_id").agg(name=("player_display_name", "last"), team=("team", "last"))
     out = {"generated": now.isoformat(timespec="minutes"), "season": SEASON, "teams": teams,
            "players": [{"n": v2_nfl._norm(p["name"]), "name": p["name"], "pos": p["pos"], "team": p["team"], "pid": p.get("pid"),
-                        "m": round(proj[p["pid"]][0], 2), "c": round(proj[p["pid"]][1], 2)}
-                       for p in players if p["pos"] != "DEF" and p.get("pid") in proj and proj[p["pid"]][0] > 0],
+                        "m": round(proj[p["pid"]][0], 2), "c": round(proj[p["pid"]][1], 2), **({"mk": 1} if p["pid"] in mk else {})}
+                       for p in players if p["pos"] != "DEF" and p["inj"] not in OUT_TAGS and p.get("pid") in proj and proj[p["pid"]][0] > 0],
            "kickers": [{"n": v2_nfl._norm(r["name"]), "team": r.team, "pid": pid} for pid, r in kickers.iterrows()],
            "def": {t: [round(v[0], 2), round(v[1], 2)] for t, v in dproj.items()},
            "out": [{"n": v2_nfl._norm(p["name"]), "name": p["name"], "pos": p["pos"], "team": p["team"], "why": out_ids[p["id"]]} for p in players if p["id"] in out_ids]}
     OUT.mkdir(parents=True, exist_ok=True)
+    out["market_n"] = len(mk)
     (OUT / "proj_nfl.json").write_text(json.dumps(out, separators=(",", ":")))
     log(f"fanduel publish: {len(out['players'])} players, {len(out['def'])} defenses, {len(teams) // 2} games -> proj_nfl.json")
 
@@ -509,6 +563,7 @@ def main():
     tg = slate_games(players, games)
     log(f"fanduel: {len(players)} players, {len(tg) // 2} games, week {int(next(iter(tg.values())).week)}")
     proj, _ = project_offense(stats, snaps, games, players, tg)
+    mk = apply_market(proj, tg)
     dproj = project_defense(stats, games, players, tg)
     kick = {t: f"{g_.gameday} {g_.gametime}" for t, g_ in tg.items()}
     pool = []
@@ -525,7 +580,7 @@ def main():
     # RB/WR/TE: average the model with the player's season average. On held-out weeks 9-14 the model alone was no
     # better than the season average at these positions (and worse at TE), and two comparable estimates average well.
     for p in pool:
-        if p["pos"] in ("RB", "WR", "TE") and p["played"] >= 4 and p["proj"] > 0:
+        if p["pos"] in ("RB", "WR", "TE") and p["played"] >= 4 and p["proj"] > 0 and p.get("pid") not in mk:      # prop-line projections stand alone
             ratio = p["ceil"] / p["proj"]
             p["proj"] = round(0.5 * p["proj"] + 0.5 * p["fppg"], 2)
             p["ceil"] = round(p["proj"] * ratio, 2)

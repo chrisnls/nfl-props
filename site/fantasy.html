@@ -113,7 +113,7 @@ function renderSlate(el, D, G, opt = {}){
   const q = el.querySelector('.q'), tb = el.querySelector('.pool');
   const draw = () => { const s = q.value.toLowerCase();
     tb.innerHTML = '<tr><th>Pos</th><th>Player</th><th>Salary</th><th>Proj</th><th>Ceiling</th><th>Pts per $1k</th><th>Season avg</th><th>Team implied pts</th><th>Est. own</th></tr>' +
-      D.pool.filter(p => !s || (p.name + ' ' + p.fd_team + ' ' + p.pos).toLowerCase().includes(s)).slice(0, 150).map(p => `<tr><td>${p.pos}</td><td>${p.name} <span class="muted small">${p.fd_team} v ${p.opp_fd || p.opp}</span>${p.boost >= 1.5 ? `<span class="tag" style="background:rgba(111,207,151,.14);color:var(--good)" title="Raised because rotation teammates are out">+${p.boost.toFixed(1)} teammates out</span>` : ''}${p.ov ? '<span class="tag">your number</span>' : ''}</td>
+      D.pool.filter(p => !s || (p.name + ' ' + p.fd_team + ' ' + p.pos).toLowerCase().includes(s)).slice(0, 150).map(p => `<tr><td>${p.pos}</td><td>${p.name} <span class="muted small">${p.fd_team} v ${p.opp_fd || p.opp}</span>${p.mk ? `<span class="tag" style="background:rgba(120,170,255,.14);color:#8fb4ff" title="Projected from tonight's sportsbook prop lines, which already reflect injuries and role changes">lines</span>` : ''}${p.boost >= 1.5 ? `<span class="tag" style="background:rgba(111,207,151,.14);color:var(--good)" title="Raised because rotation teammates are out">+${p.boost.toFixed(1)} teammates out</span>` : ''}${p.ov ? '<span class="tag">your number</span>' : ''}</td>
       <td class="num">${money(p.salary)}</td><td class="num">${p.proj.toFixed(1)}</td><td class="num">${p.ceil.toFixed(1)}</td><td class="num">${(p.value ?? p.proj / p.salary * 1000).toFixed(2)}</td><td class="num">${(p.fppg || 0).toFixed(1)}</td><td class="num">${p.implied ?? '—'}</td><td class="num">${p.own != null ? p.own.toFixed(0) + '%' : '—'}</td></tr>`).join(''); };
   q.oninput = draw; draw();
   if (opt.onDownload) el.querySelector('#dl').onclick = e => { e.preventDefault(); opt.onDownload(); };
@@ -250,7 +250,7 @@ function buildPoolNBA(opts){
     const ov = opts.over[norm(r.name)];
     if (ov == null && (!hit || hit.m <= 0)) continue;
     const T = PROJ.teams[r.team] || (hit && PROJ.teams[hit.team]) || {};
-    pool.push({...r, pos: r.elig.join('/'), proj: ov ?? hit.m, ceil: ov != null ? ov * 1.3 : Math.max(hit.m, hit.c), implied: null, kick: T.tip || '', boost: ov != null ? 0 : hit.boost || 0, ov: ov != null});
+    pool.push({...r, pos: r.elig.join('/'), proj: ov ?? hit.m, ceil: ov != null ? ov * 1.3 : Math.max(hit.m, hit.c), implied: null, kick: T.tip || '', boost: ov != null ? 0 : hit.boost || 0, ov: ov != null, mk: ov == null && !!(hit && hit.mk)});
   }
   if (pool.length >= 8) {       // pull 30% toward what the salary implies (FanDuel's price knows tonight's role changes)
     const [b1, b0] = polyfit(pool.map(p => p.salary), pool.map(p => p.proj));
@@ -262,12 +262,21 @@ function buildPoolNBA(opts){
 // NBA: one yes/no variable per player; which slot he fills is a continuous "flow" (PG, SG, SF, PF, C, G/F, F/C, UTIL x2).
 // With whole players the slot flows always have a whole-number solution, so only n variables need to be integers (fast).
 function nbaAssign(pool, idx){
-  const left = {...NBA_NEED}, out = Array(idx.length).fill(null);
-  const order = idx.map((i, k) => k).sort((a, b) => nbaSlots(pool[idx[a]].elig).length - nbaSlots(pool[idx[b]].elig).length);
-  const go = d => { if (d === order.length) return true; const k = order[d];
-    for (const ps of nbaSlots(pool[idx[k]].elig)) if (left[ps] > 0) { left[ps]--; out[k] = ps; if (go(d + 1)) return true; left[ps]++; }
-    return false; };
-  return go(0) ? idx.map((i, k) => ({i, ps: out[k]})) : null;
+  // Late-swap rule: the latest-tipping players go in the UTIL slots (which take anyone), so that if news breaks
+  // after the early games lock you can still swap them for any position. Falls back when the slots don't work out.
+  const solve = forced => {
+    const left = {...NBA_NEED}, out = Array(idx.length).fill(null);
+    for (const k of forced) { out[k] = 'UTIL'; left.UTIL--; }
+    const order = idx.map((i, k) => k).filter(k => !forced.includes(k)).sort((a, b) => nbaSlots(pool[idx[a]].elig).length - nbaSlots(pool[idx[b]].elig).length);
+    const go = d => { if (d === order.length) return true; const k = order[d];
+      for (const ps of nbaSlots(pool[idx[k]].elig)) if (left[ps] > 0) { left[ps]--; out[k] = ps; if (go(d + 1)) return true; left[ps]++; }
+      return false; };
+    return go(0) ? idx.map((i, k) => ({i, ps: out[k]})) : null;
+  };
+  const late = idx.map((i, k) => k).sort((a, b) => (pool[idx[b]].kick || '').localeCompare(pool[idx[a]].kick || '') || pool[idx[a]].salary - pool[idx[b]].salary);
+  const tips = new Set(idx.map(i => pool[i].kick || ''));
+  if (tips.size > 1) { const r = solve(late.slice(0, 2)) || solve(late.slice(0, 1)); if (r) return r; }
+  return solve([]);
 }
 function optNBA(pool, score, prev, banned, o = {}){
   const n = pool.length, flows = []; pool.forEach((p, i) => nbaSlots(p.elig).forEach(ps => flows.push({i, ps})));
@@ -293,16 +302,16 @@ function buildPool(opts){
   for (const r of ROWS) {
     if (!games.has(r.game) || OUT_TAGS.has(r.inj) || (r.inj === 'Q' && !opts.allowQ) || excl.has(norm(r.name))) continue;
     const T = PROJ.teams[r.team]; if (!T || T.opp !== r.opp) continue;
-    let m = 0, c = 0;
+    let m = 0, c = 0, hit = null;
     if (r.pos === 'DEF') { const d = PROJ.def[r.team]; if (d) [m, c] = d; }
     else if (r.pos === 'K') { if (SINGLE && r.played >= 3) { m = 0.5 * r.fppg + 0.5 * (8.5 * T.implied / 22); c = m + 4.5; } }
-    else { const cand = byKey[norm(r.name) + '|' + r.pos] || [], hit = cand.find(x => x.team === r.team) || (cand.length === 1 ? cand[0] : null);
+    else { const cand = byKey[norm(r.name) + '|' + r.pos] || []; hit = cand.find(x => x.team === r.team) || (cand.length === 1 ? cand[0] : null);
       if (hit) { m = hit.m; c = Math.max(hit.m, hit.c); }
-      if (['RB', 'WR', 'TE'].includes(r.pos) && r.played >= 4 && m > 0) { const ratio = c / m; m = 0.5 * m + 0.5 * r.fppg; c = m * ratio; } }
+      if (['RB', 'WR', 'TE'].includes(r.pos) && r.played >= 4 && m > 0 && !(hit && hit.mk)) { const ratio = c / m; m = 0.5 * m + 0.5 * r.fppg; c = m * ratio; } }
     const ov = opts.over[norm(r.name)];
     if (ov != null) { m = ov; c = ov * 1.6; }
     if (m <= 0 || (SINGLE && m < 0.5)) continue;
-    pool.push({...r, proj: m, ceil: c, implied: T.implied, kick: T.kick, ov: ov != null});
+    pool.push({...r, proj: m, ceil: c, implied: T.implied, kick: T.kick, ov: ov != null, mk: ov == null && !!(hit && hit.mk)});
   }
   const best = {};
   for (const p of pool) if (p.pos === 'QB') { const k = [p.salary, p.fppg * p.played]; if (!best[p.team] || k[0] > best[p.team].k[0] || (k[0] === best[p.team].k[0] && k[1] > best[p.team].k[1])) best[p.team] = {k, id: p.id}; }
