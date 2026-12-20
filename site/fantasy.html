@@ -75,7 +75,7 @@ function renderSlate(el, D, G, opt = {}){
   const gl = i => G && G.lineups[i];
   const lu = (l, i) => `<div class="lu"><h3>Lineup ${i + 1}<span>${money(l.salary)} · proj ${l.proj}${gl(i) ? (gl(i).actual != null ? ` · <b style="color:var(--gold2)">scored ${gl(i).actual.toFixed(1)}</b>` : ` · ${gl(i).partial.toFixed(1)} so far`) : ' · ceiling ' + l.ceil}</span></h3>
     <div class="muted small" style="margin-bottom:4px">${D.format === 'classic' ? 'Stack: ' : ''}${l.stack}${l.own != null ? ` · est. ownership ${l.own}% (typical lineup ${D.field_own}%)` : ''}</div>
-    <table>${l.players.map((p, j) => `<tr><td class="slot">${p.slot.startsWith('MVP') ? '<b style="color:var(--gold2)">MVP</b>' : p.slot === 'AnyFLEX' ? p.pos : p.slot}</td><td>${p.name}${p.inj ? `<span class="tag">${p.inj}</span>` : ''} <span class="muted small">${p.fd_team} v ${p.opp_fd || p.opp}</span></td>
+    <table>${l.players.map((p, j) => `<tr><td class="slot" style="${D.format === 'nba' ? 'width:44px' : ''}">${p.slot.startsWith('MVP') ? '<b style="color:var(--gold2)">MVP</b>' : p.slot === 'AnyFLEX' ? p.pos : p.slot}</td><td>${p.name}${p.inj ? `<span class="tag">${p.inj}</span>` : ''} <span class="muted small">${p.fd_team} v ${p.opp_fd || p.opp}</span></td>
       <td class="num">${money(p.salary)}</td><td class="num">${p.proj.toFixed(1)}</td>${p.own != null ? `<td class="num muted" title="estimated ownership">${Math.round(p.own)}%</td>` : ''}${act(i, j)}</tr>`).join('')}</table></div>`;
   const A = G && G.accuracy;
   const graded = !G ? '' : `<div class="panel"><b>Results${G.pending_games.length ? ` (${G.pending_games.length} game${G.pending_games.length > 1 ? 's' : ''} still to finish)` : ''}</b>
@@ -88,7 +88,7 @@ function renderSlate(el, D, G, opt = {}){
       <a class="btn" id="dl" href="${opt.csvHref || '#'}" download="${opt.csvName || 'fanduel-lineups.csv'}">Download upload file (CSV)</a>
       <span class="muted small" style="margin-left:10px">On FanDuel's contest page: <b>Upload lineups from CSV</b> → choose this file. Check the lineups there before entering.</span>
       ${single ? `<p class="muted small" style="margin:12px 0 0">Single game: one <b>MVP</b> (1.5× points at 1.5× salary) and five AnyFLEX, under the ${money(D.cap)} cap, with at least one player from each team. The MVP's salary and projection shown already include the 1.5×. Only quarterbacks, running backs, receivers and tight ends are used at MVP; no defense is paired with the quarterback it faces.</p>`
-        : D.format === 'nba' ? `<p class="muted small" style="margin:12px 0 0">NBA full roster: 2 PG, 2 SG, 2 SF, 2 PF and 1 C under the ${money(D.cap)} cap, at most 4 players from one team. Players listed at two positions can fill either. Tournament builds score players on a mix of expected points and ceiling and keep lineups different from each other. <b>The model doesn't know tonight's injury news</b>: when a starter is ruled out, his teammates' minutes go up and their projections here will be too low. Rebuild close to lock and use Exclude for anyone ruled out late.</p>`
+        : D.format === 'nba' ? `<p class="muted small" style="margin:12px 0 0">NBA full roster: PG, SG, SF, PF, C, G/F (any guard or forward), F/C (any forward or center) and two UTIL (anyone), under the ${money(D.cap)} cap, at most 4 players from one team. Tournament builds score players on a mix of expected points and ceiling and keep lineups different from each other. <b>The model doesn't know tonight's injury news</b>: when a starter is ruled out, his teammates' minutes go up and their projections here will be too low. Rebuild close to lock and use Exclude for anyone ruled out late.</p>`
         : `<p class="muted small" style="margin:12px 0 0">Each lineup is the best legal roster the optimizer can find under the ${money(D.cap)} cap. Tournament builds score players on a mix of expected points and ceiling, pair the quarterback with at least one of his receivers, never use a quarterback or running back facing your own defense, and keep lineups different from each other.</p>`}
       ${D.field_own != null ? `<p class="muted small" style="margin:8px 0 0"><b>Ownership is estimated, not real data.</b> The tool simulates how the public builds lineups and counts how often each player appears. Popular players are marked down in tournament builds. The % next to each player is that estimate.</p>` : ''}
       <p class="warn" style="margin:8px 0 0">New and unproven: on held-out games the projections were only slightly better than plain season averages${D.format === 'nba' ? '' : ' (clearly better for quarterbacks)'}. Check ${D.format === 'nba' ? 'injury news right up to tip-off' : 'inactives about 90 minutes before kickoff'}: a scratched player scores zero.</p>
@@ -129,7 +129,10 @@ const CAP = 60000, SALARY_WEIGHT = 0.3, FIELD_SIMS = 150, FIELD_NOISE = 0.30, OW
 const CLASSIC_SLOTS = ['QB', 'RB', 'RB', 'WR', 'WR', 'WR', 'TE', 'FLEX', 'DEF'], SINGLE_SLOTS = ['MVP - 1.5X Points', 'AnyFLEX', 'AnyFLEX', 'AnyFLEX', 'AnyFLEX', 'AnyFLEX'];
 let PROJ = null, PROJ_NFL = null, PROJ_NBA = null, ROWS = null, HEADER = null, SINGLE = false, NBA = false, HIGHS = null, LAST = null;
 const NBA_FIX = {PHO: 'PHX', UTA: 'UTAH', WAS: 'WSH', GSW: 'GS', NOP: 'NO', NYK: 'NY', SAS: 'SA', BRK: 'BKN', CHO: 'CHA'};
-const NBA_POS = ['PG', 'SG', 'SF', 'PF', 'C'], NBA_SLOTS = ['PG', 'PG', 'SG', 'SG', 'SF', 'SF', 'PF', 'PF', 'C'], NBA_NEED = {PG: 2, SG: 2, SF: 2, PF: 2, C: 1};
+// FanDuel NBA full roster: PG, SG, SF, PF, C, G/F (any guard or forward), F/C (any forward or center), and two UTIL (anyone)
+const NBA_POS = ['PG', 'SG', 'SF', 'PF', 'C'], NBA_SLOTS = ['PG', 'SG', 'SF', 'PF', 'C', 'G/F', 'F/C', 'UTIL', 'UTIL'];
+const NBA_NEED = {PG: 1, SG: 1, SF: 1, PF: 1, C: 1, 'G/F': 1, 'F/C': 1, UTIL: 2}, NBA_ORDER = Object.keys(NBA_NEED);
+const nbaSlots = el => [...el, ...(el.some(x => x !== 'C') ? ['G/F'] : []), ...(el.some(x => ['SF', 'PF', 'C'].includes(x)) ? ['F/C'] : []), 'UTIL'];
 const nbaElig = pos => { const t = (pos || '').toUpperCase().split(/[\/,\s]+/).flatMap(x => x === 'G' ? ['PG', 'SG'] : x === 'F' ? ['SF', 'PF'] : [x]); return NBA_POS.filter(x => t.includes(x)); };
 const norm = n => (n || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[.'’]/g, '').replace(/\b(jr|sr|ii|iii|iv|v)\b/g, '').replace(/[^a-z ]/g, ' ').split(/\s+/).filter(Boolean).join(' ');
 function parseCSV(text){
@@ -190,19 +193,30 @@ function buildPoolNBA(opts){
   for (const p of pool) p.value = p.proj / p.salary * 1000;
   return pool.filter(p => p.proj >= 10 && p.value >= 3.5);
 }
+// NBA: one yes/no variable per player; which slot he fills is a continuous "flow" (PG, SG, SF, PF, C, G/F, F/C, UTIL x2).
+// With whole players the slot flows always have a whole-number solution, so only n variables need to be integers (fast).
+function nbaAssign(pool, idx){
+  const left = {...NBA_NEED}, out = Array(idx.length).fill(null);
+  const order = idx.map((i, k) => k).sort((a, b) => nbaSlots(pool[idx[a]].elig).length - nbaSlots(pool[idx[b]].elig).length);
+  const go = d => { if (d === order.length) return true; const k = order[d];
+    for (const ps of nbaSlots(pool[idx[k]].elig)) if (left[ps] > 0) { left[ps]--; out[k] = ps; if (go(d + 1)) return true; left[ps]++; }
+    return false; };
+  return go(0) ? idx.map((i, k) => ({i, ps: out[k]})) : null;
+}
 function optNBA(pool, score, prev, banned, o = {}){
-  const vars = []; pool.forEach((p, i) => p.elig.forEach(ps => vars.push({i, ps})));
-  const cons = [], vec = f => { const v = {}; vars.forEach((x, k) => { const c = f(pool[x.i], x.i, x.ps); if (c) v[k] = c; }); return v; };
+  const n = pool.length, flows = []; pool.forEach((p, i) => nbaSlots(p.elig).forEach(ps => flows.push({i, ps})));
+  const cons = [], vec = f => { const v = {}; pool.forEach((p, i) => { const c = f(p, i); if (c) v[i] = c; }); return v; };
   const add = (v, lo, hi) => { if (Object.keys(v).length) cons.push({v, lo, hi}); };
   add(vec(p => p.salary), -Infinity, CAP);
-  for (const ps of NBA_POS) add(vec((p, i, s) => s === ps ? 1 : 0), NBA_NEED[ps], NBA_NEED[ps]);
-  pool.forEach((p, i) => { if (p.elig.length > 1) add(vec((q, j) => j === i ? 1 : 0), -Infinity, 1); });
+  add(vec(() => 1), 9, 9);
+  for (const ps of NBA_ORDER) { const v = {}; flows.forEach((x, k) => { if (x.ps === ps) v[n + k] = 1; }); add(v, NBA_NEED[ps], NBA_NEED[ps]); }
+  pool.forEach((p, i) => { const v = {[i]: -1}; flows.forEach((x, k) => { if (x.i === i) v[n + k] = 1; }); add(v, 0, 0); });   // a chosen player fills exactly one slot
   for (const t of new Set(pool.map(p => p.team))) add(vec(p => p.team === t ? 1 : 0), -Infinity, 4);
   if (o.own && o.ownCap != null) add(vec((p, i) => o.own[i]), -Infinity, o.ownCap);
   for (const lu of prev) add(vec((p, i) => lu.includes(i) ? 1 : 0), -Infinity, 6);
-  for (const m of (o.must || [])) add(vec((p, i) => i === m ? 1 : 0), 1, 1);
-  const sol = solveLP(vars.map(x => score[x.i]), cons, vars.length, vars.map(x => banned.has(x.i) ? 0 : 1));
-  return sol ? sol.map(k => vars[k]) : null;
+  for (const m of (o.must || [])) add({[m]: 1}, 1, 1);
+  const sol = solveLP([...score, ...flows.map(() => 0)], cons, n + flows.length, [...pool.map((p, i) => banned.has(i) ? 0 : 1), ...flows.map(() => 1)], n);
+  return sol ? nbaAssign(pool, sol.filter(i => i < n)) : null;
 }
 function buildPool(opts){
   if (NBA) return buildPoolNBA(opts);
@@ -235,13 +249,13 @@ function buildPool(opts){
 }
 
 // one optimisation = one small integer program, solved exactly by HiGHS (WebAssembly, runs in this page)
-function solveLP(obj, cons, nvar, ub){
+function solveLP(obj, cons, nvar, ub, nbin = nvar){
   const term = (c, i) => `${c >= 0 ? '+' : '-'} ${Math.abs(c).toFixed(6)} v${i}`;
   let lp = 'Maximize\n obj: ' + obj.map((c, i) => c ? term(c, i) : '').filter(Boolean).join(' ') + '\nSubject To\n';
   cons.forEach((k, j) => { const body = Object.entries(k.v).map(([i, c]) => term(c, i)).join(' ');
     if (k.lo === k.hi) lp += ` c${j}: ${body} = ${k.lo}\n`;
     else { if (k.hi !== Infinity) lp += ` c${j}u: ${body} <= ${k.hi}\n`; if (k.lo !== -Infinity) lp += ` c${j}l: ${body} >= ${k.lo}\n`; } });
-  lp += 'Bounds\n' + [...Array(nvar).keys()].map(i => ` 0 <= v${i} <= ${ub[i]}`).join('\n') + '\nBinary\n' + [...Array(nvar).keys()].filter(i => ub[i] > 0).map(i => ' v' + i).join('\n') + '\nEnd\n';
+  lp += 'Bounds\n' + [...Array(nvar).keys()].map(i => ` 0 <= v${i} <= ${ub[i]}`).join('\n') + '\nBinary\n' + [...Array(nbin).keys()].filter(i => ub[i] > 0).map(i => ' v' + i).join('\n') + '\nEnd\n';
   const r = HIGHS.solve(lp, {time_limit: 20, output_flag: false});
   if (r.Status !== 'Optimal') return null;
   return [...Array(nvar).keys()].filter(i => r.Columns['v' + i] && r.Columns['v' + i].Primal > 0.5);
@@ -322,7 +336,7 @@ $('#go').onclick = async () => {
         const score = pool.map((p, i) => gpp ? (0.5 * mean[i] + 0.5 * ceil[i]) * (1 - OWN_PENALTY * own[i]) * noise[i] : mean[i]);
         const r = optNBA(pool, score, prev, banned, {must, own: gpp ? own : null, ownCap: gpp && !must.length ? OWN_CAP_FRAC * fieldAvg : null});
         if (!r) break;
-        r.sort((a, b) => NBA_POS.indexOf(a.ps) - NBA_POS.indexOf(b.ps) || pool[b.i].salary - pool[a.i].salary);
+        r.sort((a, b) => NBA_ORDER.indexOf(a.ps) - NBA_ORDER.indexOf(b.ps) || pool[b.i].salary - pool[a.i].salary);
         idx = r.map(x => x.i); slotPos = r.map(x => x.ps);
       } else if (SINGLE) {
         const base = pool.map((p, i) => gpp ? 0.5 * mean[i] + 0.5 * ceil[i] : mean[i]);
