@@ -280,7 +280,7 @@ const BASE = NBA ? 'data/nba/' : 'data/';
 const SK = k => NBA ? k + '_nba' : k;              // localStorage keys per sport
 const GL = g => NBA ? g.wk : 'Wk ' + g.wk;         // game label: "11/10" vs "Wk 8"
 document.title = `Prop Edge — ${SPORT.toUpperCase()}`;
-document.querySelectorAll('.sport').forEach(a => { a.classList.toggle('on', a.dataset.sport === SPORT);
+document.querySelectorAll('.sport[data-sport]').forEach(a => { a.classList.toggle('on', a.dataset.sport === SPORT);
   a.onclick = () => { a.href = '?sport=' + a.dataset.sport + location.hash; }; });
 
 // Google Apps Script web-app URL for saving parlays (see README → Saved parlays). Empty = saving off.
