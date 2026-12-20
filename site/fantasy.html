@@ -49,6 +49,7 @@ input[type=number]{width:74px}input[type=checkbox]{accent-color:var(--gold);widt
         </div>
         <div class="opts"><label style="flex:1 1 420px">Exclude players <input id="exclude" placeholder="names, separated by commas" style="flex:1"></label>
           <label style="flex:1 1 420px">Must include <input id="lock" placeholder="names, separated by commas" style="flex:1"></label></div>
+        <div class="opts"><label style="flex:1 1 100%">Set a projection yourself <input id="override" placeholder="e.g. Sean Tucker 14, Tony Pollard 18  (use this when news changes a role and the model hasn't caught up)" style="flex:1"></label></div>
         <button class="btn" id="go">3. Generate lineups</button> <span class="muted small" id="status" style="margin-left:10px"></span>
       </div>
     </div>
@@ -103,7 +104,7 @@ function renderSlate(el, D, G, opt = {}){
   const q = el.querySelector('.q'), tb = el.querySelector('.pool');
   const draw = () => { const s = q.value.toLowerCase();
     tb.innerHTML = '<tr><th>Pos</th><th>Player</th><th>Salary</th><th>Proj</th><th>Ceiling</th><th>Pts per $1k</th><th>Season avg</th><th>Team implied pts</th><th>Est. own</th></tr>' +
-      D.pool.filter(p => !s || (p.name + ' ' + p.fd_team + ' ' + p.pos).toLowerCase().includes(s)).slice(0, 150).map(p => `<tr><td>${p.pos}</td><td>${p.name} <span class="muted small">${p.fd_team} v ${p.opp_fd || p.opp}</span>${p.boost >= 1.5 ? `<span class="tag" style="background:rgba(111,207,151,.14);color:var(--good)" title="Raised because rotation teammates are out">+${p.boost.toFixed(1)} teammates out</span>` : ''}</td>
+      D.pool.filter(p => !s || (p.name + ' ' + p.fd_team + ' ' + p.pos).toLowerCase().includes(s)).slice(0, 150).map(p => `<tr><td>${p.pos}</td><td>${p.name} <span class="muted small">${p.fd_team} v ${p.opp_fd || p.opp}</span>${p.boost >= 1.5 ? `<span class="tag" style="background:rgba(111,207,151,.14);color:var(--good)" title="Raised because rotation teammates are out">+${p.boost.toFixed(1)} teammates out</span>` : ''}${p.ov ? '<span class="tag">your number</span>' : ''}</td>
       <td class="num">${money(p.salary)}</td><td class="num">${p.proj.toFixed(1)}</td><td class="num">${p.ceil.toFixed(1)}</td><td class="num">${(p.value ?? p.proj / p.salary * 1000).toFixed(2)}</td><td class="num">${(p.fppg || 0).toFixed(1)}</td><td class="num">${p.implied ?? '—'}</td><td class="num">${p.own != null ? p.own.toFixed(0) + '%' : '—'}</td></tr>`).join(''); };
   q.oninput = draw; draw();
   if (opt.onDownload) el.querySelector('#dl').onclick = e => { e.preventDefault(); opt.onDownload(); };
@@ -194,15 +195,17 @@ function buildPoolNBA(opts){
   for (const r of ROWS) {
     if (!games.has(r.game) || OUT_TAGS.has(r.inj) || (['Q', 'GTD', 'P'].includes(r.inj) && !opts.allowQ) || excl.has(norm(r.name)) || !r.elig.length) continue;
     const cand = byName[norm(r.name)] || [], hit = cand.find(x => x.team === r.team) || (cand.length === 1 ? cand[0] : null);
-    if (!hit || hit.m <= 0) continue;
-    pool.push({...r, pos: r.elig.join('/'), proj: hit.m, ceil: Math.max(hit.m, hit.c), implied: null, kick: (PROJ.teams[hit.team] || {}).tip || '', boost: hit.boost || 0});
+    const ov = opts.over[norm(r.name)];
+    if (ov == null && (!hit || hit.m <= 0)) continue;
+    const T = PROJ.teams[r.team] || (hit && PROJ.teams[hit.team]) || {};
+    pool.push({...r, pos: r.elig.join('/'), proj: ov ?? hit.m, ceil: ov != null ? ov * 1.3 : Math.max(hit.m, hit.c), implied: null, kick: T.tip || '', boost: ov != null ? 0 : hit.boost || 0, ov: ov != null});
   }
   if (pool.length >= 8) {       // pull 30% toward what the salary implies (FanDuel's price knows tonight's role changes)
     const [b1, b0] = polyfit(pool.map(p => p.salary), pool.map(p => p.proj));
-    for (const p of pool) { const ratio = p.ceil / p.proj; p.proj = (1 - SALARY_WEIGHT) * p.proj + SALARY_WEIGHT * Math.max(0, b0 + b1 * p.salary); p.ceil = p.proj * ratio; }
+    for (const p of pool) { if (p.ov) continue; const ratio = p.ceil / p.proj; p.proj = (1 - SALARY_WEIGHT) * p.proj + SALARY_WEIGHT * Math.max(0, b0 + b1 * p.salary); p.ceil = p.proj * ratio; }
   }
   for (const p of pool) p.value = p.proj / p.salary * 1000;
-  return pool.filter(p => p.proj >= 10 && p.value >= 3.5);
+  return pool.filter(p => p.ov || (p.proj >= 10 && p.value >= 3.5));
 }
 // NBA: one yes/no variable per player; which slot he fills is a continuous "flow" (PG, SG, SF, PF, C, G/F, F/C, UTIL x2).
 // With whole players the slot flows always have a whole-number solution, so only n variables need to be integers (fast).
@@ -244,18 +247,20 @@ function buildPool(opts){
     else { const cand = byKey[norm(r.name) + '|' + r.pos] || [], hit = cand.find(x => x.team === r.team) || (cand.length === 1 ? cand[0] : null);
       if (hit) { m = hit.m; c = Math.max(hit.m, hit.c); }
       if (['RB', 'WR', 'TE'].includes(r.pos) && r.played >= 4 && m > 0) { const ratio = c / m; m = 0.5 * m + 0.5 * r.fppg; c = m * ratio; } }
+    const ov = opts.over[norm(r.name)];
+    if (ov != null) { m = ov; c = ov * 1.6; }
     if (m <= 0 || (SINGLE && m < 0.5)) continue;
-    pool.push({...r, proj: m, ceil: c, implied: T.implied, kick: T.kick});
+    pool.push({...r, proj: m, ceil: c, implied: T.implied, kick: T.kick, ov: ov != null});
   }
   const best = {};
   for (const p of pool) if (p.pos === 'QB') { const k = [p.salary, p.fppg * p.played]; if (!best[p.team] || k[0] > best[p.team].k[0] || (k[0] === best[p.team].k[0] && k[1] > best[p.team].k[1])) best[p.team] = {k, id: p.id}; }
   pool = pool.filter(p => p.pos !== 'QB' || best[p.team].id === p.id);
   const shrink = grp => { const [b1, b0] = polyfit(grp.map(p => p.salary), grp.map(p => p.proj));
-    for (const p of grp) { const ratio = p.proj > 0 ? p.ceil / p.proj : 1; p.proj = (1 - SALARY_WEIGHT) * p.proj + SALARY_WEIGHT * Math.max(0, b0 + b1 * p.salary); p.ceil = p.proj * ratio; } };
+    for (const p of grp) { if (p.ov) continue; const ratio = p.proj > 0 ? p.ceil / p.proj : 1; p.proj = (1 - SALARY_WEIGHT) * p.proj + SALARY_WEIGHT * Math.max(0, b0 + b1 * p.salary); p.ceil = p.proj * ratio; } };
   if (SINGLE) { const sk = pool.filter(p => ['QB', 'RB', 'WR', 'TE'].includes(p.pos)); if (sk.length >= 6) shrink(sk); }
   else for (const ps of ['QB', 'RB', 'WR', 'TE', 'DEF']) { const g = pool.filter(p => p.pos === ps); if (g.length >= 5) shrink(g); }
   for (const p of pool) p.value = p.proj / p.salary * 1000;
-  if (!SINGLE) pool = pool.filter(p => p.pos === 'DEF' || (p.proj >= 3 && p.value >= 0.9));
+  if (!SINGLE) pool = pool.filter(p => p.pos === 'DEF' || p.ov || (p.proj >= 3 && p.value >= 0.9));
   return pool;
 }
 
@@ -314,7 +319,8 @@ $('#go').onclick = async () => {
     status.textContent = 'Loading the optimizer…';
     if (!HIGHS) HIGHS = await Module({locateFile: f => 'vendor/highs/' + f});
     const names = v => v.split(',').map(x => x.trim()).filter(Boolean);
-    const opts = {n: Math.max(1, Math.min(50, +$('#nLu').value || 10)), mode: $('#mode').value, allowQ: $('#allowQ').checked, exclude: names($('#exclude').value), lock: names($('#lock').value)};
+    const opts = {n: Math.max(1, Math.min(50, +$('#nLu').value || 10)), mode: $('#mode').value, allowQ: $('#allowQ').checked, exclude: names($('#exclude').value), lock: names($('#lock').value), over: {}};
+    for (const x of names($('#override').value)) { const m = x.match(/^(.*?)[\s=:]+(\d+(?:\.\d+)?)$/); if (m) opts.over[norm(m[1])] = +m[2]; }
     const pool = buildPool(opts), n = pool.length;
     if (n < (SINGLE ? 6 : NBA ? 14 : 12)) { status.textContent = `Only ${n} players have projections for the selected games, not enough to build a lineup.`; return; }
     const must = opts.lock.map(nm => pool.findIndex(p => norm(p.name) === norm(nm))).filter(i => i >= 0);

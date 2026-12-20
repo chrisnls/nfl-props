@@ -97,7 +97,34 @@ def slate_games(players, games):
     return out
 
 
-def project_offense(stats, snaps, games, players, tg):
+def absences(s: pd.DataFrame) -> pd.DataFrame:
+    """Usage left behind by teammates who aren't playing, per team-game. A teammate counts if he handled 5%+ of the
+    team's carries or targets lately and played in one of the team's last 2 games. miss_car / miss_tgt = their share
+    of carries / targets; miss_pos = the same for players at this row's own position (the backup who inherits the
+    job). In training these come from who actually sat; for this week, players tagged out are simply not in the
+    rows to predict. This is how a $4,700 backup gets projected as the starter when the starter is ruled out."""
+    s = s.sort_values(["team", "season", "key", "game_id"]).reset_index(drop=True)
+    mc, mt, mp = np.zeros(len(s)), np.zeros(len(s)), np.zeros(len(s))
+    for (team, season), tgm in s.groupby(["team", "season"], sort=False):
+        st, idx = {}, 0
+        for gid, rows in tgm.groupby("game_id", sort=False):
+            playing = set(rows.player_id)
+            out = [v for k, v in st.items() if idx - v[0] <= 2 and (v[1] + v[2]) >= 0.05 and k not in playing]
+            c_, t_ = sum(v[1] for v in out), sum(v[2] for v in out)
+            by_pos = {}
+            for v in out:
+                by_pos[v[3]] = by_pos.get(v[3], 0.0) + v[1] + v[2]
+            for i, pos in zip(rows.index, rows.position):
+                mc[i], mt[i], mp[i] = c_, t_, by_pos.get(pos, 0.0)
+            for a, ec, et, pos, fut in zip(rows.player_id, rows.e2_carry_share, rows.e2_target_share, rows.position, rows.future):
+                if not fut:
+                    st[a] = [idx, 0.0 if ec != ec else ec, 0.0 if et != et else et, pos]
+            idx += 1
+    s["miss_car"], s["miss_tgt"], s["miss_pos"] = mc, mt, mp
+    return s
+
+
+def project_offense(stats, snaps, games, players, tg, with_absences=True):
     import lightgbm as lgb
     st = stats.copy()
     st["fd"] = fd_points(st)
@@ -120,6 +147,8 @@ def project_offense(stats, snaps, games, players, tg):
                 unmatched.append(f"{p['name']} ({p['pos']} {p['team']} ${p['salary']})")
             continue
         p["pid"] = pid
+        if p["inj"] in OUT_TAGS:
+            continue                      # ruled out: not projected, and his usage counts as missing for teammates
         gm = tg[p["team"]]
         future.append({"player_id": pid, "name": p["name"], "position": p["pos"], "team": p["team"], "opp": p["opp"],
                        "season": SEASON, "week": int(gm.week), "game_id": gm.game_id})
@@ -134,6 +163,9 @@ def project_offense(stats, snaps, games, players, tg):
     s["szn_fd"] = s.groupby(["player_id", "season"]).fd.transform(lambda v: v.shift().expanding().mean())
     s["max8_fd"] = gp.fd.transform(lambda v: v.shift().rolling(8, min_periods=2).max())
     cols = list(dict.fromkeys(v2_nfl.feature_cols(s) + ["e2_fd", "e6_fd", "szn_fd", "max8_fd"]))
+    if with_absences:
+        s = absences(s)
+        cols += ["miss_car", "miss_tgt", "miss_pos"]
     tr = s[(~s.future) & (s.career_g >= v2_nfl.MIN_CAREER_G) & s.fd.notna()]
     te = s[s.future]
     proj = {}
@@ -392,6 +424,23 @@ def publish():
                for pid, r in last.iterrows() if r.team in teams and r.wk >= team_wk.get(r.team, 0) - 4]
     players += [{"id": t, "pos": "DEF", "name": t, "team": t, "opp": v["opp"], "fd_team": t, "salary": 9999, "fppg": 0.0, "played": 0, "inj": "", "inj_note": ""}
                 for t, v in teams.items()]
+    out_ids = {}
+    try:      # injury report (Out / Doubtful this week) and roster status (IR, released): not projected, teammates inherit
+        inj = pd.read_csv(download("injuries", build.SOURCES["injuries"]), low_memory=False)
+        wk = min(v["week"] for v in teams.values())
+        for r in inj[(inj.week == wk) & inj.report_status.isin(["Out", "Doubtful"])].itertuples():
+            out_ids[r.gsis_id] = r.report_status
+        ros = pd.read_csv(download("rosters", build.SOURCES["rosters"]), low_memory=False)
+        ros = ros[ros.gsis_id.notna()].sort_values("week").groupby("gsis_id").last()
+        latest = ros.groupby("team").week.max()
+        for gid, r in ros.iterrows():
+            if r.status != "ACT" or r.week < latest.get(r.team, 0):
+                out_ids.setdefault(gid, "IR / not on roster")
+    except Exception as e:
+        log(f"fanduel publish: no injury / roster info ({e})")
+    for p in players:
+        if p["id"] in out_ids:
+            p["inj"] = "O"
     tg = slate_games(players, games)
     proj, _ = project_offense(stats, snaps, games, players, tg)
     dproj = project_defense(stats, games, players, tg)
@@ -401,7 +450,8 @@ def publish():
                         "m": round(proj[p["pid"]][0], 2), "c": round(proj[p["pid"]][1], 2)}
                        for p in players if p["pos"] != "DEF" and p.get("pid") in proj and proj[p["pid"]][0] > 0],
            "kickers": [{"n": v2_nfl._norm(r["name"]), "team": r.team, "pid": pid} for pid, r in kickers.iterrows()],
-           "def": {t: [round(v[0], 2), round(v[1], 2)] for t, v in dproj.items()}}
+           "def": {t: [round(v[0], 2), round(v[1], 2)] for t, v in dproj.items()},
+           "out": [{"n": v2_nfl._norm(p["name"]), "name": p["name"], "pos": p["pos"], "team": p["team"], "why": out_ids[p["id"]]} for p in players if p["id"] in out_ids]}
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "proj_nfl.json").write_text(json.dumps(out, separators=(",", ":")))
     log(f"fanduel publish: {len(out['players'])} players, {len(out['def'])} defenses, {len(teams) // 2} games -> proj_nfl.json")
