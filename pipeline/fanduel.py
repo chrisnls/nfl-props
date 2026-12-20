@@ -236,14 +236,76 @@ def arrange(pool, idx, kick):
     return by["QB"] + by["RB"] + by["WR"] + by["TE"] + [flex] + by["DEF"]
 
 
+def defense_actuals(stats, games):
+    """{(game_id, team): FanDuel defense points} for finished games."""
+    d = stats.groupby(["game_id", "team"], as_index=False).agg(
+        sacks=("def_sacks", "sum"), ints=("def_interceptions", "sum"), fr=("fumble_recovery_opp", "sum"), tds=("def_tds", "sum"),
+        saf=("def_safeties", "sum"), st=("special_teams_tds", "sum"), b1=("def_punt_blocks", "sum"), b2=("def_fg_blocks", "sum"), b3=("def_pat_blocks", "sum"))
+    d = d.merge(games[["game_id", "home_team", "home_score", "away_score"]], on="game_id").dropna(subset=["home_score"])
+    pa = np.where(d.team == d.home_team, d.away_score, d.home_score)
+    d["fd"] = d.sacks + 2 * d.ints + 2 * d.fr + 6 * (d.tds + d.st) + 2 * d.saf + 2 * (d.b1 + d.b2 + d.b3) + pd.Series(pa, index=d.index).map(pa_points)
+    return {(r.game_id, r.team): float(r.fd) for r in d.itertuples()}
+
+
+def grade():
+    """Score the saved lineups against what the players actually did. Writes site/data/fanduel/graded.json."""
+    D = json.loads((OUT / "latest.json").read_text())
+    stats = pd.read_csv(download("stats", f"{NFLVERSE}/stats_player/stats_player_week_{SEASON}.csv", 0.5), low_memory=False)
+    games = pd.read_csv(download("games", build.SOURCES["games"], 0.5), low_memory=False)
+    stats["fd"] = fd_points(stats)
+    done = set(games[games.home_score.notna()].game_id) & set(stats.game_id)
+    off = {(r.player_id, r.game_id): float(r.fd) for r in stats[stats.game_id.isin(done)].itertuples()}
+    dfd = defense_actuals(stats, games)
+
+    def actual(p):
+        if p["game_id"] not in done:
+            return None                       # game not final / stats not in yet
+        if p["pos"] == "DEF":
+            return dfd.get((p["game_id"], p["team"]))
+        return round(off.get((p["pid"], p["game_id"]), 0.0), 2)          # no stat line = didn't play = 0
+    pool = D["pool"]
+    for p in pool:
+        p["actual"] = actual(p)
+    got = [p for p in pool if p["actual"] is not None]
+    pending = sorted({p["game_id"] for p in pool if p["actual"] is None})
+    lus = []
+    for l in D["lineups"]:
+        acts = [actual(p) for p in l["players"]]
+        lus.append({"proj": l["proj"], "ceil": l["ceil"], "actual": None if any(a is None for a in acts) else round(sum(acts), 2),
+                    "partial": round(sum(a for a in acts if a is not None), 2), "left": sum(a is None for a in acts),
+                    "players": [{"slot": p["slot"], "name": p["name"], "pos": p["pos"], "salary": p["salary"], "proj": p["proj"], "actual": a}
+                                for p, a in zip(l["players"], acts)]})
+    out = {"slate": D["slate"], "graded": dt.datetime.now(dt.timezone.utc).isoformat(timespec="minutes"), "pending_games": pending, "lineups": lus}
+    if got:
+        a = np.array([p["actual"] for p in got]); m = np.array([p["proj"] for p in got]); f = np.array([p["fppg"] for p in got])
+        out["accuracy"] = {"n": len(got), "mae_proj": round(float(np.abs(a - m).mean()), 2), "mae_fppg": round(float(np.abs(a - f).mean()), 2),
+                           "corr_proj": round(float(np.corrcoef(a, m)[0, 1]), 3), "corr_fppg": round(float(np.corrcoef(a, f)[0, 1]), 3),
+                           "above_ceiling_pct": round(100 * float(np.mean(a > np.array([p["ceil"] for p in got]))), 1)}
+        out["top_scorers"] = [{k: p[k] for k in ("name", "pos", "fd_team", "salary", "proj", "actual")} for p in sorted(got, key=lambda p: -p["actual"])[:15]]
+        in_lineups = {p["name"] for l in D["lineups"] for p in l["players"]}
+        for t in out["top_scorers"]:
+            t["in_lineups"] = t["name"] in in_lineups
+        if not pending:      # the best lineup anyone could have built, for scale
+            idx = optimize(got, a, [], set(), stack=0, te_flex=True)
+            if idx:
+                out["perfect"] = {"score": round(float(a[idx].sum()), 1), "players": [f"{got[i]['pos']} {got[i]['name']} ({got[i]['actual']:.1f})" for i in idx]}
+    (OUT / "graded.json").write_text(json.dumps(out, separators=(",", ":")))
+    for i, l in enumerate(lus, 1):
+        log(f"#{i} projected {l['proj']} -> " + (f"actual {l['actual']}" if l["actual"] is not None else f"{l['partial']} so far, {l['left']} players left"))
+    log(f"fanduel grade: accuracy {out.get('accuracy')} pending games {pending} perfect {out.get('perfect', {}).get('score')}")
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--players", required=True)
+    ap.add_argument("--players")
+    ap.add_argument("--grade", action="store_true", help="score the saved lineups against actual results")
     ap.add_argument("--n", type=int, default=10)
     ap.add_argument("--mode", choices=["gpp", "cash"], default="gpp")
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--allow-questionable", action="store_true", help="keep players tagged Q in the pool (a late scratch scores zero)")
     args = ap.parse_args()
+    if args.grade:
+        return grade()
     players = read_players(Path(args.players))
     stats, snaps, games = load()
     tg = slate_games(players, games)
@@ -260,7 +322,8 @@ def main():
         home = gm.home_team == p["team"]
         imp = (gm.total_line + (gm.spread_line if home else -gm.spread_line)) / 2
         pool.append({**p, "proj": round(m, 2), "ceil": round(c, 2), "snap": None if snap is None else round(snap * 100),
-                     "value": round(m / p["salary"] * 1000, 2), "implied": round(float(imp), 1), "kick": kick[p["team"]]})
+                     "value": round(m / p["salary"] * 1000, 2), "implied": round(float(imp), 1), "kick": kick[p["team"]],
+                     "game_id": gm.game_id, "week": int(gm.week), "pid": p.get("pid")})
     # RB/WR/TE: average the model with the player's season average. On held-out weeks 9-14 the model alone was no
     # better than the season average at these positions (and worse at TE), and two comparable estimates average well.
     for p in pool:
@@ -315,7 +378,7 @@ def main():
         qb = next(pool[i] for i in idx if pool[i]["pos"] == "QB")
         st_ = [pool[i]["name"] for i in idx if pool[i]["team"] == qb["team"] and pool[i]["pos"] in ("WR", "TE")]
         back = [pool[i]["name"] for i in idx if pool[i]["team"] == qb["opp"] and pool[i]["pos"] != "DEF"]
-        lineups.append({"players": [{**{f: pool[i][f] for f in ("id", "name", "pos", "fd_team", "opp", "salary", "proj", "ceil", "inj", "kick")}, "slot": sl}
+        lineups.append({"players": [{**{f: pool[i][f] for f in ("id", "name", "pos", "fd_team", "team", "opp", "salary", "proj", "ceil", "inj", "kick", "pid", "game_id", "week")}, "slot": sl}
                                     for sl, i in zip(SLOTS, order)],
                         "salary": int(sum(pool[i]["salary"] for i in idx)), "proj": round(float(mean[idx].sum()), 1),
                         "ceil": round(float(ceil[idx].sum()), 1),
@@ -328,7 +391,7 @@ def main():
     payload = {"sport": "nfl", "site": "fanduel", "slate": slate, "mode": args.mode, "cap": CAP, "generated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="minutes"),
                "games": sorted({f"{p['fd_team']} vs {p['opp']}" for p in pool if tg[p["team"]].home_team == p["team"]}),
                "lineups": lineups, "exposure": exposure,
-               "pool": sorted(({f: p[f] for f in ("name", "pos", "fd_team", "opp", "salary", "proj", "ceil", "value", "implied", "inj", "snap", "fppg")} for p in pool),
+               "pool": sorted(({f: p[f] for f in ("id", "name", "pos", "fd_team", "team", "opp", "salary", "proj", "ceil", "value", "implied", "inj", "snap", "fppg", "pid", "game_id", "week")} for p in pool),
                               key=lambda p: -p["proj"])}
     (OUT / "latest.json").write_text(json.dumps(payload, separators=(",", ":")))
     with open(OUT / "lineups.csv", "w", newline="") as fh:

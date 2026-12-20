@@ -29,12 +29,21 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){text-align:left}th
 <script>
 const $ = s => document.querySelector(s);
 const money = n => '$' + n.toLocaleString();
-fetch('data/fanduel/latest.json?v=' + Date.now()).then(r => r.json()).then(D => {
+Promise.all([fetch('data/fanduel/latest.json?v=' + Date.now()).then(r => r.json()),
+  fetch('data/fanduel/graded.json?v=' + Date.now()).then(r => r.ok ? r.json() : null).catch(() => null)]).then(([D, G]) => {
+  if (G && G.slate !== D.slate) G = null;
   $('#meta').textContent = `NFL · ${D.games.length} games · ${D.mode === 'gpp' ? 'tournament' : 'cash'} build · generated ${new Date(D.generated).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}`;
-  const lu = (l, i) => `<div class="lu"><h3>Lineup ${i + 1}<span>${money(l.salary)} · proj ${l.proj} · ceiling ${l.ceil}</span></h3>
+  const act = (i, j) => { const a = G && G.lineups[i] && G.lineups[i].players[j].actual; return a == null ? '' : `<td class="num" style="color:var(--gold2)">${a.toFixed(1)}</td>`; };
+  const gl = i => G && G.lineups[i];
+  const lu = (l, i) => `<div class="lu"><h3>Lineup ${i + 1}<span>${money(l.salary)} · proj ${l.proj}${gl(i) ? (gl(i).actual != null ? ` · <b style="color:var(--gold2)">scored ${gl(i).actual.toFixed(1)}</b>` : ` · ${gl(i).partial.toFixed(1)} so far`) : ' · ceiling ' + l.ceil}</span></h3>
     <div class="muted small" style="margin-bottom:4px">Stack: ${l.stack}</div>
     <table>${l.players.map(p => `<tr><td class="slot">${p.slot}</td><td>${p.name}${p.inj ? `<span class="tag">${p.inj}</span>` : ''} <span class="muted small">${p.fd_team} v ${p.opp}</span></td>
-      <td class="num">${money(p.salary)}</td><td class="num">${p.proj.toFixed(1)}</td></tr>`).join('')}</table></div>`;
+      <td class="num">${money(p.salary)}</td><td class="num">${p.proj.toFixed(1)}</td>${act(i, l.players.indexOf(p))}</tr>`).join('')}</table></div>`;
+  const A = G && G.accuracy;
+  const graded = !G ? '' : `<div class="panel"><b>Results${G.pending_games.length ? ` (${G.pending_games.length} games still to finish)` : ''}</b>
+    ${G.pending_games.length ? '' : `<div style="margin-top:6px">Lineups scored <b>${G.lineups.map(l => l.actual.toFixed(1)).join(' · ')}</b> (projected ${G.lineups.map(l => l.proj).join(' · ')}).${G.perfect ? ` The best lineup anyone could have built scored ${G.perfect.score}.` : ''}</div>`}
+    ${A ? `<div class="muted small" style="margin-top:6px">Projection accuracy on ${A.n} players: average miss ${A.mae_proj} points (season averages missed by ${A.mae_fppg}); ${A.above_ceiling_pct}% beat their ceiling (target 15%).</div>` : ''}
+    ${G.top_scorers ? `<div class="muted small" style="margin-top:6px">Top scorers: ${G.top_scorers.slice(0, 10).map(t => `${t.in_lineups ? '<b style="color:var(--good)">' : '<span>'}${t.name} ${t.actual.toFixed(1)}${t.in_lineups ? '</b>' : '</span>'}`).join(' · ')} <span class="muted">(green = in our lineups)</span></div>` : ''}</div>`;
   $('#app').innerHTML = `
     <div class="panel">
       <a class="btn" href="data/fanduel/lineups.csv" download="fanduel-lineups.csv">Download upload file (CSV)</a>
@@ -42,6 +51,7 @@ fetch('data/fanduel/latest.json?v=' + Date.now()).then(r => r.json()).then(D => 
       <p class="muted small" style="margin:12px 0 0">Each lineup is the best legal roster the optimizer can find under the ${money(D.cap)} cap for its scoring target. Tournament builds score players on a mix of expected points and ceiling (a good-day score), pair the quarterback with at least one of his receivers, never use a quarterback or running back facing your own defense, and keep lineups different from each other (at most 6 shared players, no player in more than half). Projections come from a model trained on six seasons, averaged with each player's season average and pulled 30% toward what his salary implies. Questionable players are left out.</p>
       <p class="warn" style="margin:8px 0 0">New and unproven: on held-out weeks the projections were only slightly better than plain season averages (clearly better for quarterbacks). There's no ownership data, so these aren't tuned to be contrarian. Check inactives about 90 minutes before kickoff: a scratched player scores zero.</p>
     </div>
+    ${graded}
     <div class="grid">${D.lineups.map(lu).join('')}</div>
     <div class="sec">Exposure — how many of the ${D.lineups.length} lineups each player is in</div>
     <div class="panel small">${D.exposure.map(e => `${e.name} <span class="muted">${e.pos} ${e.team}</span> <b>${e.n}</b>`).join(' · ')}</div>
