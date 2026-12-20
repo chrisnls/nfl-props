@@ -35,7 +35,7 @@ input[type=number]{width:74px}input[type=checkbox]{accent-color:var(--gold);widt
   <div id="build">
     <div class="panel">
       <h3>1. Upload FanDuel's player list</h3>
-      <div class="muted small" style="margin-bottom:8px">On the contest page click <b>Download players list</b>, then choose that file here. Works for full-roster and single-game NFL contests. The file stays in your browser.</div>
+      <div class="muted small" style="margin-bottom:8px">On the contest page click <b>Download players list</b>, then choose that file here. Works for NFL full-roster and single-game contests and NBA full-roster contests. The file stays in your browser.</div>
       <input type="file" id="file" accept=".csv,text/csv">
       <span class="muted small" id="fileInfo" style="margin-left:8px"></span>
       <div id="setup" hidden>
@@ -74,7 +74,7 @@ function renderSlate(el, D, G, opt = {}){
   const act = (i, j) => { const a = G && G.lineups[i] && G.lineups[i].players[j].actual; return a == null ? '' : `<td class="num" style="color:var(--gold2)">${a.toFixed(1)}</td>`; };
   const gl = i => G && G.lineups[i];
   const lu = (l, i) => `<div class="lu"><h3>Lineup ${i + 1}<span>${money(l.salary)} · proj ${l.proj}${gl(i) ? (gl(i).actual != null ? ` · <b style="color:var(--gold2)">scored ${gl(i).actual.toFixed(1)}</b>` : ` · ${gl(i).partial.toFixed(1)} so far`) : ' · ceiling ' + l.ceil}</span></h3>
-    <div class="muted small" style="margin-bottom:4px">${single ? '' : 'Stack: '}${l.stack}${l.own != null ? ` · est. ownership ${l.own}% (typical lineup ${D.field_own}%)` : ''}</div>
+    <div class="muted small" style="margin-bottom:4px">${D.format === 'classic' ? 'Stack: ' : ''}${l.stack}${l.own != null ? ` · est. ownership ${l.own}% (typical lineup ${D.field_own}%)` : ''}</div>
     <table>${l.players.map((p, j) => `<tr><td class="slot">${p.slot.startsWith('MVP') ? '<b style="color:var(--gold2)">MVP</b>' : p.slot === 'AnyFLEX' ? p.pos : p.slot}</td><td>${p.name}${p.inj ? `<span class="tag">${p.inj}</span>` : ''} <span class="muted small">${p.fd_team} v ${p.opp_fd || p.opp}</span></td>
       <td class="num">${money(p.salary)}</td><td class="num">${p.proj.toFixed(1)}</td>${p.own != null ? `<td class="num muted" title="estimated ownership">${Math.round(p.own)}%</td>` : ''}${act(i, j)}</tr>`).join('')}</table></div>`;
   const A = G && G.accuracy;
@@ -88,9 +88,10 @@ function renderSlate(el, D, G, opt = {}){
       <a class="btn" id="dl" href="${opt.csvHref || '#'}" download="${opt.csvName || 'fanduel-lineups.csv'}">Download upload file (CSV)</a>
       <span class="muted small" style="margin-left:10px">On FanDuel's contest page: <b>Upload lineups from CSV</b> → choose this file. Check the lineups there before entering.</span>
       ${single ? `<p class="muted small" style="margin:12px 0 0">Single game: one <b>MVP</b> (1.5× points at 1.5× salary) and five AnyFLEX, under the ${money(D.cap)} cap, with at least one player from each team. The MVP's salary and projection shown already include the 1.5×. Only quarterbacks, running backs, receivers and tight ends are used at MVP; no defense is paired with the quarterback it faces.</p>`
+        : D.format === 'nba' ? `<p class="muted small" style="margin:12px 0 0">NBA full roster: 2 PG, 2 SG, 2 SF, 2 PF and 1 C under the ${money(D.cap)} cap, at most 4 players from one team. Players listed at two positions can fill either. Tournament builds score players on a mix of expected points and ceiling and keep lineups different from each other. <b>The model doesn't know tonight's injury news</b>: when a starter is ruled out, his teammates' minutes go up and their projections here will be too low. Rebuild close to lock and use Exclude for anyone ruled out late.</p>`
         : `<p class="muted small" style="margin:12px 0 0">Each lineup is the best legal roster the optimizer can find under the ${money(D.cap)} cap. Tournament builds score players on a mix of expected points and ceiling, pair the quarterback with at least one of his receivers, never use a quarterback or running back facing your own defense, and keep lineups different from each other.</p>`}
       ${D.field_own != null ? `<p class="muted small" style="margin:8px 0 0"><b>Ownership is estimated, not real data.</b> The tool simulates how the public builds lineups and counts how often each player appears. Popular players are marked down in tournament builds. The % next to each player is that estimate.</p>` : ''}
-      <p class="warn" style="margin:8px 0 0">New and unproven: on held-out weeks the projections were only slightly better than plain season averages (clearly better for quarterbacks). Check inactives about 90 minutes before kickoff: a scratched player scores zero.</p>
+      <p class="warn" style="margin:8px 0 0">New and unproven: on held-out games the projections were only slightly better than plain season averages${D.format === 'nba' ? '' : ' (clearly better for quarterbacks)'}. Check ${D.format === 'nba' ? 'injury news right up to tip-off' : 'inactives about 90 minutes before kickoff'}: a scratched player scores zero.</p>
     </div>
     ${graded}
     <div class="grid">${D.lineups.map(lu).join('')}</div>
@@ -126,7 +127,10 @@ async function loadSaved(id){
 const TEAM_FIX = {JAC: 'JAX', LAR: 'LA'}, OUT_TAGS = new Set(['O', 'IR', 'D', 'NA']);
 const CAP = 60000, SALARY_WEIGHT = 0.3, FIELD_SIMS = 150, FIELD_NOISE = 0.30, OWN_PENALTY = 0.35, OWN_CAP_FRAC = 0.75, MVP_OWN_PENALTY = 0.5;
 const CLASSIC_SLOTS = ['QB', 'RB', 'RB', 'WR', 'WR', 'WR', 'TE', 'FLEX', 'DEF'], SINGLE_SLOTS = ['MVP - 1.5X Points', 'AnyFLEX', 'AnyFLEX', 'AnyFLEX', 'AnyFLEX', 'AnyFLEX'];
-let PROJ = null, ROWS = null, HEADER = null, SINGLE = false, HIGHS = null, LAST = null;
+let PROJ = null, PROJ_NFL = null, PROJ_NBA = null, ROWS = null, HEADER = null, SINGLE = false, NBA = false, HIGHS = null, LAST = null;
+const NBA_FIX = {PHO: 'PHX', UTA: 'UTAH', WAS: 'WSH', GSW: 'GS', NOP: 'NO', NYK: 'NY', SAS: 'SA', BRK: 'BKN', CHO: 'CHA'};
+const NBA_POS = ['PG', 'SG', 'SF', 'PF', 'C'], NBA_SLOTS = ['PG', 'PG', 'SG', 'SG', 'SF', 'SF', 'PF', 'PF', 'C'], NBA_NEED = {PG: 2, SG: 2, SF: 2, PF: 2, C: 1};
+const nbaElig = pos => { const t = (pos || '').toUpperCase().split(/[\/,\s]+/).flatMap(x => x === 'G' ? ['PG', 'SG'] : x === 'F' ? ['SF', 'PF'] : [x]); return NBA_POS.filter(x => t.includes(x)); };
 const norm = n => (n || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[.'’]/g, '').replace(/\b(jr|sr|ii|iii|iv|v)\b/g, '').replace(/[^a-z ]/g, ' ').split(/\s+/).filter(Boolean).join(' ');
 function parseCSV(text){
   const rows = []; let row = [], cur = '', q = false;
@@ -149,14 +153,18 @@ $('#file').onchange = async e => {
   const rows = parseCSV((await f.text()).replace(/^\ufeff/, ''));
   HEADER = rows[0]; const ix = Object.fromEntries(HEADER.map((h, i) => [h, i]));
   if (ix.Id == null || ix.Salary == null || ix.Nickname == null) { $('#fileInfo').textContent = "That doesn't look like a FanDuel players list (no Id / Nickname / Salary columns)."; return; }
-  SINGLE = HEADER.includes('MVP 1.5x Salary');
-  ROWS = rows.slice(1).map(r => ({id: r[ix.Id], pos: r[ix.Position] === 'D' ? 'DEF' : r[ix.Position], name: r[ix.Nickname], fd_team: r[ix.Team], opp_fd: r[ix.Opponent],
-    team: TEAM_FIX[r[ix.Team]] || r[ix.Team], opp: TEAM_FIX[r[ix.Opponent]] || r[ix.Opponent], game: r[ix.Game], salary: +r[ix.Salary], fppg: +r[ix.FPPG] || 0, played: +r[ix.Played] || 0,
+  SINGLE = HEADER.some(h => /^MVP/i.test(h));
+  NBA = rows.slice(1, 60).some(r => nbaElig(r[ix.Position]).some(x => x !== 'C'));
+  const fix = NBA ? NBA_FIX : TEAM_FIX;
+  ROWS = rows.slice(1).map(r => ({id: r[ix.Id], pos: r[ix.Position] === 'D' ? 'DEF' : r[ix.Position], elig: NBA ? nbaElig(r[ix.Position]) : null, name: r[ix.Nickname], fd_team: r[ix.Team], opp_fd: r[ix.Opponent],
+    team: fix[r[ix.Team]] || r[ix.Team], opp: fix[r[ix.Opponent]] || r[ix.Opponent], game: r[ix.Game], salary: +r[ix.Salary], fppg: +r[ix.FPPG] || 0, played: +r[ix.Played] || 0,
     inj: r[ix['Injury Indicator']] || ''})).filter(r => r.id && r.salary);
-  if (!PROJ) PROJ = await J('data/fanduel/proj_nfl.json');
+  if (NBA && SINGLE) { $('#fileInfo').textContent = 'NBA single-game contests are not supported yet (full-roster NBA contests are).'; $('#setup').hidden = true; return; }
+  if (NBA) { if (!PROJ_NBA) PROJ_NBA = await J('data/fanduel/proj_nba.json'); PROJ = PROJ_NBA; }
+  else { if (!PROJ_NFL) PROJ_NFL = await J('data/fanduel/proj_nfl.json'); PROJ = PROJ_NFL; }
   const games = [...new Set(ROWS.map(r => r.game))];
   const covered = games.filter(g => { const r = ROWS.find(x => x.game === g); return PROJ && PROJ.teams[r.team] && PROJ.teams[r.team].opp === r.opp; });
-  $('#fileInfo').textContent = `${ROWS.length} players · ${games.length} game${games.length > 1 ? 's' : ''} · ${SINGLE ? 'single-game contest (MVP + 5 AnyFLEX)' : 'full roster'}`;
+  $('#fileInfo').textContent = `${NBA ? 'NBA' : 'NFL'} · ${ROWS.length} players · ${games.length} game${games.length > 1 ? 's' : ''} · ${SINGLE ? 'single-game contest (MVP + 5 AnyFLEX)' : 'full roster'}`;
   $('#games').innerHTML = games.map(g => `<span class="gchip ${covered.includes(g) ? 'on' : ''}" data-g="${g}" ${covered.includes(g) ? '' : 'title="No projections for this game (already started, or not on this week\'s schedule yet)" style="opacity:.45;cursor:not-allowed"'}>${g}</span>`).join('');
   document.querySelectorAll('.gchip').forEach(c => { if (covered.includes(c.dataset.g) && !SINGLE) c.onclick = () => c.classList.toggle('on'); });
   $('#setup').hidden = false;
@@ -164,7 +172,40 @@ $('#file').onchange = async e => {
   $('#go').disabled = !PROJ || !covered.length;
 };
 
+function buildPoolNBA(opts){
+  const games = new Set([...document.querySelectorAll('.gchip.on')].map(c => c.dataset.g));
+  const byName = {}; for (const p of PROJ.players) (byName[p.n] = byName[p.n] || []).push(p);
+  const excl = new Set(opts.exclude.map(norm));
+  let pool = [];
+  for (const r of ROWS) {
+    if (!games.has(r.game) || OUT_TAGS.has(r.inj) || (['Q', 'GTD', 'P'].includes(r.inj) && !opts.allowQ) || excl.has(norm(r.name)) || !r.elig.length) continue;
+    const cand = byName[norm(r.name)] || [], hit = cand.find(x => x.team === r.team) || (cand.length === 1 ? cand[0] : null);
+    if (!hit || hit.m <= 0) continue;
+    pool.push({...r, pos: r.elig.join('/'), proj: hit.m, ceil: Math.max(hit.m, hit.c), implied: null, kick: (PROJ.teams[hit.team] || {}).tip || ''});
+  }
+  if (pool.length >= 8) {       // pull 30% toward what the salary implies (FanDuel's price knows tonight's role changes)
+    const [b1, b0] = polyfit(pool.map(p => p.salary), pool.map(p => p.proj));
+    for (const p of pool) { const ratio = p.ceil / p.proj; p.proj = (1 - SALARY_WEIGHT) * p.proj + SALARY_WEIGHT * Math.max(0, b0 + b1 * p.salary); p.ceil = p.proj * ratio; }
+  }
+  for (const p of pool) p.value = p.proj / p.salary * 1000;
+  return pool.filter(p => p.proj >= 10 && p.value >= 3.5);
+}
+function optNBA(pool, score, prev, banned, o = {}){
+  const vars = []; pool.forEach((p, i) => p.elig.forEach(ps => vars.push({i, ps})));
+  const cons = [], vec = f => { const v = {}; vars.forEach((x, k) => { const c = f(pool[x.i], x.i, x.ps); if (c) v[k] = c; }); return v; };
+  const add = (v, lo, hi) => { if (Object.keys(v).length) cons.push({v, lo, hi}); };
+  add(vec(p => p.salary), -Infinity, CAP);
+  for (const ps of NBA_POS) add(vec((p, i, s) => s === ps ? 1 : 0), NBA_NEED[ps], NBA_NEED[ps]);
+  pool.forEach((p, i) => { if (p.elig.length > 1) add(vec((q, j) => j === i ? 1 : 0), -Infinity, 1); });
+  for (const t of new Set(pool.map(p => p.team))) add(vec(p => p.team === t ? 1 : 0), -Infinity, 4);
+  if (o.own && o.ownCap != null) add(vec((p, i) => o.own[i]), -Infinity, o.ownCap);
+  for (const lu of prev) add(vec((p, i) => lu.includes(i) ? 1 : 0), -Infinity, 6);
+  for (const m of (o.must || [])) add(vec((p, i) => i === m ? 1 : 0), 1, 1);
+  const sol = solveLP(vars.map(x => score[x.i]), cons, vars.length, vars.map(x => banned.has(x.i) ? 0 : 1));
+  return sol ? sol.map(k => vars[k]) : null;
+}
 function buildPool(opts){
+  if (NBA) return buildPoolNBA(opts);
   const games = new Set([...document.querySelectorAll('.gchip.on')].map(c => c.dataset.g));
   const byKey = {}; for (const p of PROJ.players) (byKey[p.n + '|' + p.pos] = byKey[p.n + '|' + p.pos] || []).push(p);
   const excl = new Set(opts.exclude.map(norm));
@@ -250,18 +291,19 @@ $('#go').onclick = async () => {
     const names = v => v.split(',').map(x => x.trim()).filter(Boolean);
     const opts = {n: Math.max(1, Math.min(50, +$('#nLu').value || 10)), mode: $('#mode').value, allowQ: $('#allowQ').checked, exclude: names($('#exclude').value), lock: names($('#lock').value)};
     const pool = buildPool(opts), n = pool.length;
-    if (n < (SINGLE ? 6 : 12)) { status.textContent = `Only ${n} players have projections for the selected games, not enough to build a lineup.`; return; }
+    if (n < (SINGLE ? 6 : NBA ? 14 : 12)) { status.textContent = `Only ${n} players have projections for the selected games, not enough to build a lineup.`; return; }
     const must = opts.lock.map(nm => pool.findIndex(p => norm(p.name) === norm(nm))).filter(i => i >= 0);
     const missing = opts.lock.filter(nm => !pool.some(p => norm(p.name) === norm(nm)));
     const R = rng(7), mean = pool.map(p => p.proj), ceil = pool.map(p => p.ceil), gpp = opts.mode === 'gpp';
     // ownership: simulate the field
     let own = null, ownMvp = null, fieldAvg = null;
     if (gpp) {
-      const pub = pool.map(p => ((p.played >= 4 ? 0.5 * p.fppg + 0.5 * p.proj : p.proj)) * (!SINGLE && p.pos !== 'DEF' ? 1 + 0.15 * (p.implied - 22) / 10 : 1));
+      const pub = pool.map(p => ((p.played >= 4 ? 0.5 * p.fppg + 0.5 * p.proj : p.proj)) * (!NBA && !SINGLE && p.pos !== 'DEF' ? 1 + 0.15 * (p.implied - 22) / 10 : 1));
       own = Array(n).fill(0); ownMvp = Array(n).fill(0); let sims = 0;
       for (let k = 0; k < FIELD_SIMS; k++) {
         const sc = pub.map(x => x * R.normal(1, FIELD_NOISE));
-        if (SINGLE) { const r = optSingle(pool, sc, sc, [], new Set()); if (r) { r.flex.forEach(i => own[i]++); own[r.mvp]++; ownMvp[r.mvp]++; sims++; } }
+        if (NBA) { const r = optNBA(pool, sc, [], new Set()); if (r) { r.forEach(x => own[x.i]++); sims++; } }
+        else if (SINGLE) { const r = optSingle(pool, sc, sc, [], new Set()); if (r) { r.flex.forEach(i => own[i]++); own[r.mvp]++; ownMvp[r.mvp]++; sims++; } }
         else { const r = optClassic(pool, sc, [], new Set(), {stack: k % 5 < 3 ? 1 : 0, teFlex: true}); if (r) { r.forEach(i => own[i]++); sims++; } }
         if (k % 10 === 0) { status.textContent = `Estimating ownership… ${Math.round(100 * k / FIELD_SIMS)}%`; await tick(); }
       }
@@ -270,13 +312,19 @@ $('#go').onclick = async () => {
       pool.forEach((p, i) => { p.own = 100 * own[i]; p.own_mvp = 100 * ownMvp[i]; });
     }
     const lineups = [], prev = [], counts = Array(n).fill(0), mvpCounts = Array(n).fill(0);
-    const cap = pos => SINGLE ? Math.max(2, Math.ceil(opts.n * 0.7)) : pos === 'QB' ? Math.max(2, Math.ceil(opts.n * 0.3)) : pos === 'DEF' ? Math.max(2, Math.ceil(opts.n * 0.4)) : Math.max(2, Math.ceil(opts.n * 0.5));
+    const cap = pos => SINGLE ? Math.max(2, Math.ceil(opts.n * 0.7)) : NBA ? Math.max(2, Math.ceil(opts.n * 0.5)) : pos === 'QB' ? Math.max(2, Math.ceil(opts.n * 0.3)) : pos === 'DEF' ? Math.max(2, Math.ceil(opts.n * 0.4)) : Math.max(2, Math.ceil(opts.n * 0.5));
     for (let k = 0; k < opts.n; k++) {
       status.textContent = `Building lineup ${k + 1} of ${opts.n}…`; await tick();
       const noise = pool.map(() => (gpp && k) ? R.normal(1, 0.07) : 1);
       const banned = new Set(opts.n > 1 ? pool.map((p, i) => (counts[i] >= cap(p.pos) && !must.includes(i)) ? i : -1).filter(i => i >= 0) : []);
-      let idx, mvp = null;
-      if (SINGLE) {
+      let idx, mvp = null, slotPos = null;
+      if (NBA) {
+        const score = pool.map((p, i) => gpp ? (0.5 * mean[i] + 0.5 * ceil[i]) * (1 - OWN_PENALTY * own[i]) * noise[i] : mean[i]);
+        const r = optNBA(pool, score, prev, banned, {must, own: gpp ? own : null, ownCap: gpp && !must.length ? OWN_CAP_FRAC * fieldAvg : null});
+        if (!r) break;
+        r.sort((a, b) => NBA_POS.indexOf(a.ps) - NBA_POS.indexOf(b.ps) || pool[b.i].salary - pool[a.i].salary);
+        idx = r.map(x => x.i); slotPos = r.map(x => x.ps);
+      } else if (SINGLE) {
         const base = pool.map((p, i) => gpp ? 0.5 * mean[i] + 0.5 * ceil[i] : mean[i]);
         const fs = base.map((b, i) => b * (gpp ? 1 - OWN_PENALTY * own[i] : 1) * noise[i]), ms = base.map((b, i) => b * (gpp ? 1 - MVP_OWN_PENALTY * ownMvp[i] : 1) * noise[i]);
         const mb = new Set(opts.n > 1 ? pool.map((p, i) => mvpCounts[i] >= Math.max(1, Math.ceil(opts.n * 0.3)) ? i : -1).filter(i => i >= 0) : []);
@@ -294,19 +342,20 @@ $('#go').onclick = async () => {
         idx = [...g.QB, ...g.RB, ...g.WR, ...g.TE, flex, ...g.DEF];
       }
       prev.push(idx.slice()); idx.forEach(i => counts[i]++);
-      const slots = SINGLE ? SINGLE_SLOTS : CLASSIC_SLOTS, sum = (a, f) => a.reduce((t, i, j) => t + f(i, j), 0), mult = j => (SINGLE && j === 0) ? 1.5 : 1;
-      const qb = !SINGLE && pool[idx[0]];
+      const slots = NBA ? slotPos : SINGLE ? SINGLE_SLOTS : CLASSIC_SLOTS, sum = (a, f) => a.reduce((t, i, j) => t + f(i, j), 0), mult = j => (SINGLE && j === 0) ? 1.5 : 1;
+      const qb = !SINGLE && !NBA && pool[idx[0]];
+      const teamCount = {}; idx.forEach(i => teamCount[pool[i].fd_team] = (teamCount[pool[i].fd_team] || 0) + 1);
       lineups.push({players: idx.map((i, j) => ({...pool[i], slot: slots[j], salary: pool[i].salary * mult(j), proj: pool[i].proj * mult(j), own: gpp ? (SINGLE && j === 0 ? pool[i].own_mvp : pool[i].own) : null})),
         salary: sum(idx, (i, j) => pool[i].salary * mult(j)), proj: +sum(idx, (i, j) => mean[i] * mult(j)).toFixed(1), ceil: +sum(idx, (i, j) => ceil[i] * mult(j)).toFixed(1),
         own: gpp ? Math.round(100 * sum(idx, i => own[i])) : null,
-        stack: SINGLE ? `MVP ${pool[mvp].name}${gpp ? ` (est. ${pool[mvp].own_mvp.toFixed(0)}% of the field has him at MVP)` : ''}`
+        stack: NBA ? `${Object.keys(teamCount).length} teams · most from one: ${Object.entries(teamCount).sort((a, b) => b[1] - a[1])[0].join(' ×')}` : SINGLE ? `MVP ${pool[mvp].name}${gpp ? ` (est. ${pool[mvp].own_mvp.toFixed(0)}% of the field has him at MVP)` : ''}`
           : `${qb.name} + ${idx.filter(i => pool[i].team === qb.team && ['WR', 'TE'].includes(pool[i].pos)).map(i => pool[i].name).join(', ') || 'no stack'}`});
     }
     if (!lineups.length) { status.textContent = 'No legal lineup fits those settings. Try fewer must-include players or more games.'; return; }
-    const D = {format: SINGLE ? 'single' : 'classic', cap: CAP, mode: opts.mode, lineups, field_own: gpp ? Math.round(100 * fieldAvg) : null,
+    const D = {format: NBA ? 'nba' : SINGLE ? 'single' : 'classic', cap: CAP, mode: opts.mode, lineups, field_own: gpp ? Math.round(100 * fieldAvg) : null,
       exposure: pool.map((p, i) => ({name: p.name, pos: p.pos, team: p.fd_team, n: counts[i]})).filter(e => e.n).sort((a, b) => b.n - a.n),
       pool: pool.slice().sort((a, b) => b.proj - a.proj)};
-    LAST = {D, slots: SINGLE ? SINGLE_SLOTS : CLASSIC_SLOTS};
+    LAST = {D, slots: NBA ? NBA_SLOTS : SINGLE ? SINGLE_SLOTS : CLASSIC_SLOTS};
     renderSlate($('#built'), D, null, {onDownload: downloadCSV});
     status.textContent = `${lineups.length} lineup${lineups.length > 1 ? 's' : ''} built${lineups.length < opts.n ? ` (asked for ${opts.n}; no more fit the variety limits)` : ''}.${missing.length ? ` Not found or not available: ${missing.join(', ')}.` : ''} Projections updated ${new Date(PROJ.generated).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'})}.`;
     $('#built').scrollIntoView({behavior: 'smooth'});
@@ -317,7 +366,10 @@ function downloadCSV(){
   const csv = [LAST.slots.join(','), ...LAST.D.lineups.map(l => l.players.map(p => p.id).join(','))].join('\n') + '\n';
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], {type: 'text/csv'})); a.download = 'fanduel-lineups.csv'; a.click();
 }
-J('data/fanduel/proj_nfl.json').then(p => { PROJ = p; $('#meta').textContent = p ? `NFL projections updated ${new Date(p.generated).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'})} · ${Object.keys(p.teams).length / 2} upcoming games` : ''; });
+Promise.all([J('data/fanduel/proj_nfl.json'), J('data/fanduel/proj_nba.json')]).then(([a, b]) => { PROJ_NFL = a; PROJ_NBA = b;
+  const t = p => new Date(p.generated).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
+  const ng = p => new Set(Object.values(p.teams).map(x => x.game_id)).size;
+  $('#meta').textContent = [a && `NFL projections ${t(a)} (${ng(a)} games)`, b && `NBA ${t(b)} (${ng(b)} games)`].filter(Boolean).join(' · '); });
 if (new URLSearchParams(location.search).get('slate')) document.querySelector('[data-t=saved]').click();
 </script>
 </html>

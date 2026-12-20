@@ -40,6 +40,8 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then MODE="${LINES_INPUT:-cached}"; else MODE=auto; fi
           echo "lines mode: $MODE"
           python pipeline/nba.py --lines "$MODE"
+      - name: FanDuel fantasy projections (for the lineup builder page)
+        run: python pipeline/fanduel_nba.py --publish || echo "fanduel nba publish failed"
       - name: Commit data
         run: |
           git config user.name "props-bot"; git config user.email "bot@users.noreply.github.com"
