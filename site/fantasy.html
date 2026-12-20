@@ -38,6 +38,7 @@ input[type=number]{width:74px}input[type=checkbox]{accent-color:var(--gold);widt
       <div class="muted small" style="margin-bottom:8px">On the contest page click <b>Download players list</b>, then choose that file here. Works for NFL full-roster and single-game contests and NBA full-roster contests. The file stays in your browser.</div>
       <input type="file" id="file" accept=".csv,text/csv">
       <span class="muted small" id="fileInfo" style="margin-left:8px"></span>
+      <div class="small" id="injNote" style="margin-top:8px" hidden></div>
       <div id="setup" hidden>
         <h3 style="margin-top:16px">2. Choose games and options</h3>
         <div class="games" id="games"></div>
@@ -88,7 +89,7 @@ function renderSlate(el, D, G, opt = {}){
       <a class="btn" id="dl" href="${opt.csvHref || '#'}" download="${opt.csvName || 'fanduel-lineups.csv'}">Download upload file (CSV)</a>
       <span class="muted small" style="margin-left:10px">On FanDuel's contest page: <b>Upload lineups from CSV</b> → choose this file. Check the lineups there before entering.</span>
       ${single ? `<p class="muted small" style="margin:12px 0 0">Single game: one <b>MVP</b> (1.5× points at 1.5× salary) and five AnyFLEX, under the ${money(D.cap)} cap, with at least one player from each team. The MVP's salary and projection shown already include the 1.5×. Only quarterbacks, running backs, receivers and tight ends are used at MVP; no defense is paired with the quarterback it faces.</p>`
-        : D.format === 'nba' ? `<p class="muted small" style="margin:12px 0 0">NBA full roster: PG, SG, SF, PF, C, G/F (any guard or forward), F/C (any forward or center) and two UTIL (anyone), under the ${money(D.cap)} cap, at most 4 players from one team. Tournament builds score players on a mix of expected points and ceiling and keep lineups different from each other. <b>The model doesn't know tonight's injury news</b>: when a starter is ruled out, his teammates' minutes go up and their projections here will be too low. Rebuild close to lock and use Exclude for anyone ruled out late.</p>`
+        : D.format === 'nba' ? `<p class="muted small" style="margin:12px 0 0">NBA full roster: PG, SG, SF, PF, C, G/F (any guard or forward), F/C (any forward or center) and two UTIL (anyone), under the ${money(D.cap)} cap, at most 4 players from one team. Tournament builds score players on a mix of expected points and ceiling and keep lineups different from each other. Projections include the injury report as of their last refresh: players listed out aren't projected, and their teammates get the bump the model learned from past absences (usually 1 to 5 points). News after that refresh isn't in until the next one, so rebuild close to lock.</p>`
         : `<p class="muted small" style="margin:12px 0 0">Each lineup is the best legal roster the optimizer can find under the ${money(D.cap)} cap. Tournament builds score players on a mix of expected points and ceiling, pair the quarterback with at least one of his receivers, never use a quarterback or running back facing your own defense, and keep lineups different from each other.</p>`}
       ${D.field_own != null ? `<p class="muted small" style="margin:8px 0 0"><b>Ownership is estimated, not real data.</b> The tool simulates how the public builds lineups and counts how often each player appears. Popular players are marked down in tournament builds. The % next to each player is that estimate.</p>` : ''}
       <p class="warn" style="margin:8px 0 0">New and unproven: on held-out games the projections were only slightly better than plain season averages${D.format === 'nba' ? '' : ' (clearly better for quarterbacks)'}. Check ${D.format === 'nba' ? 'injury news right up to tip-off' : 'inactives about 90 minutes before kickoff'}: a scratched player scores zero.</p>
@@ -102,7 +103,7 @@ function renderSlate(el, D, G, opt = {}){
   const q = el.querySelector('.q'), tb = el.querySelector('.pool');
   const draw = () => { const s = q.value.toLowerCase();
     tb.innerHTML = '<tr><th>Pos</th><th>Player</th><th>Salary</th><th>Proj</th><th>Ceiling</th><th>Pts per $1k</th><th>Season avg</th><th>Team implied pts</th><th>Est. own</th></tr>' +
-      D.pool.filter(p => !s || (p.name + ' ' + p.fd_team + ' ' + p.pos).toLowerCase().includes(s)).slice(0, 150).map(p => `<tr><td>${p.pos}</td><td>${p.name} <span class="muted small">${p.fd_team} v ${p.opp_fd || p.opp}</span></td>
+      D.pool.filter(p => !s || (p.name + ' ' + p.fd_team + ' ' + p.pos).toLowerCase().includes(s)).slice(0, 150).map(p => `<tr><td>${p.pos}</td><td>${p.name} <span class="muted small">${p.fd_team} v ${p.opp_fd || p.opp}</span>${p.boost >= 1.5 ? `<span class="tag" style="background:rgba(111,207,151,.14);color:var(--good)" title="Raised because rotation teammates are out">+${p.boost.toFixed(1)} teammates out</span>` : ''}</td>
       <td class="num">${money(p.salary)}</td><td class="num">${p.proj.toFixed(1)}</td><td class="num">${p.ceil.toFixed(1)}</td><td class="num">${(p.value ?? p.proj / p.salary * 1000).toFixed(2)}</td><td class="num">${(p.fppg || 0).toFixed(1)}</td><td class="num">${p.implied ?? '—'}</td><td class="num">${p.own != null ? p.own.toFixed(0) + '%' : '—'}</td></tr>`).join(''); };
   q.oninput = draw; draw();
   if (opt.onDownload) el.querySelector('#dl').onclick = e => { e.preventDefault(); opt.onDownload(); };
@@ -171,6 +172,16 @@ $('#file').onchange = async e => {
   $('#games').innerHTML = games.map(g => `<span class="gchip ${covered.includes(g) ? 'on' : ''}" data-g="${g}" ${covered.includes(g) ? '' : 'title="No projections for this game (already started, or not on this week\'s schedule yet)" style="opacity:.45;cursor:not-allowed"'}>${g}</span>`).join('');
   document.querySelectorAll('.gchip').forEach(c => { if (covered.includes(c.dataset.g) && !SINGLE) c.onclick = () => c.classList.toggle('on'); });
   $('#setup').hidden = false;
+  // NBA: say which injuries the projections already account for, and flag anyone FanDuel has ruled out since
+  const note = $('#injNote'); note.hidden = !NBA;
+  if (NBA && PROJ) {
+    const known = new Set((PROJ.out || []).map(o => o.n)), proj = new Set(PROJ.players.map(p => p.n)), slateTeams = new Set(ROWS.map(r => r.team));
+    const late = ROWS.filter(r => r.inj === 'O' && !known.has(norm(r.name)) && proj.has(norm(r.name)) && r.fppg >= 15).map(r => `${r.name} (${r.fd_team})`);
+    const outs = (PROJ.out || []).filter(o => slateTeams.has(o.team)).map(o => o.name);
+    note.innerHTML = `<span class="muted">Injury report built into these projections (${new Date(PROJ.generated).toLocaleString([], {hour: 'numeric', minute: '2-digit'})}): ` +
+      (PROJ.injuries_ok === false ? '<b style="color:var(--warn)">the injury feed was unavailable at the last refresh, so no teammate bumps are applied.</b>' : outs.length ? `${outs.length} players out on this slate (${outs.slice(0, 12).join(', ')}${outs.length > 12 ? '…' : ''}). Their teammates\' projections are raised.` : 'nobody on this slate listed out.') + '</span>' +
+      (late.length ? `<div class="warn" style="margin-top:4px">FanDuel now lists these as out, but the projections were built before that: <b>${late.join(', ')}</b>. They're excluded, but their teammates aren't bumped yet. The next refresh (hourly) picks it up; rebuild then if you can.</div>` : '');
+  }
   $('#status').textContent = !PROJ ? 'Projections file is missing; the next site build will publish it.' : covered.length < games.length ? `${games.length - covered.length} game(s) have no projections (already started or not scheduled this week) and are left out.` : (SINGLE ? '' : 'Click a game to leave it out.');
   $('#go').disabled = !PROJ || !covered.length;
 };
@@ -184,7 +195,7 @@ function buildPoolNBA(opts){
     if (!games.has(r.game) || OUT_TAGS.has(r.inj) || (['Q', 'GTD', 'P'].includes(r.inj) && !opts.allowQ) || excl.has(norm(r.name)) || !r.elig.length) continue;
     const cand = byName[norm(r.name)] || [], hit = cand.find(x => x.team === r.team) || (cand.length === 1 ? cand[0] : null);
     if (!hit || hit.m <= 0) continue;
-    pool.push({...r, pos: r.elig.join('/'), proj: hit.m, ceil: Math.max(hit.m, hit.c), implied: null, kick: (PROJ.teams[hit.team] || {}).tip || ''});
+    pool.push({...r, pos: r.elig.join('/'), proj: hit.m, ceil: Math.max(hit.m, hit.c), implied: null, kick: (PROJ.teams[hit.team] || {}).tip || '', boost: hit.boost || 0});
   }
   if (pool.length >= 8) {       // pull 30% toward what the salary implies (FanDuel's price knows tonight's role changes)
     const [b1, b0] = polyfit(pool.map(p => p.salary), pool.map(p => p.proj));

@@ -39,8 +39,38 @@ def raw_box() -> pd.DataFrame:
                       for y in range(nba.SEASON - 3, nba.SEASON)], ignore_index=True)
 
 
-def table(raw, future=None):
+def absences(p: pd.DataFrame) -> pd.DataFrame:
+    """Who is missing tonight, per team-game: minutes and points of rotation players (10+ minutes lately, played in
+    the team's last 3 games) who aren't playing, and minutes of players returning from at least one missed game.
+    In training these come from who actually sat; for tonight they come from the injury report (out players are
+    simply left out of the rows to predict). This is how the model learns the bump teammates get."""
+    p = p.sort_values(["team", "season", "date", "game_id"]).reset_index(drop=True)
+    mm, mp, bm, who = np.zeros(len(p)), np.zeros(len(p)), np.zeros(len(p)), {}
+    for (team, season), tg in p.groupby(["team", "season"], sort=False):
+        st, idx = {}, 0
+        for gid, rows in tg.groupby("game_id", sort=False):
+            playing = set(rows.athlete_id)
+            out = {k: v for k, v in st.items() if idx - v[0] <= 3 and v[1] >= 10 and k not in playing}
+            m_, p_ = sum(v[1] for v in out.values()), sum(v[2] for v in out.values())
+            back = {k: v[1] for k, v in st.items() if k in playing and idx - v[0] >= 2 and v[1] >= 10}
+            tot = sum(back.values())
+            for i, a in zip(rows.index, rows.athlete_id):
+                mm[i], mp[i], bm[i] = m_, p_, tot - back.get(a, 0.0)
+            if rows.future.any():
+                who[team] = sorted(out, key=lambda k: -out[k][1])
+            for a, em, ep, mn, pt, fut in zip(rows.athlete_id, rows.e3_minutes, rows.e3_points, rows.minutes, rows.points, rows.future):
+                if not fut:
+                    st[a] = [idx, mn if em != em else em, pt if ep != ep else ep]
+            idx += 1
+    p["miss_min"], p["miss_pts"], p["back_min"] = mm, mp, bm
+    p.attrs["missing"] = who
+    return p
+
+
+def table(raw, future=None, with_absences=True):
     p = v2_nba.features(raw, future)
+    if with_absences:
+        p = absences(p)
     p["fd"] = p.points + 1.2 * p.rebounds + 1.5 * p.assists + 3 * p.stl + 3 * p.blk - p.tov
     p = p.sort_values(["athlete_id", "date"]).reset_index(drop=True)
     g = p.groupby("athlete_id")
@@ -48,7 +78,7 @@ def table(raw, future=None):
     p["e10_fd"] = g.fd.transform(lambda v: v.shift().ewm(halflife=10, min_periods=1).mean())
     p["szn_fd"] = p.groupby(["athlete_id", "season"]).fd.transform(lambda v: v.shift().expanding().mean())
     p["max10_fd"] = g.fd.transform(lambda v: v.shift().rolling(10, min_periods=3).max())
-    cols = list(dict.fromkeys(v2_nba.feature_cols(p) + ["e3_fd", "e10_fd", "szn_fd", "max10_fd"]))
+    cols = list(dict.fromkeys(v2_nba.feature_cols(p) + ["e3_fd", "e10_fd", "szn_fd", "max10_fd"] + (["miss_min", "miss_pts", "back_min"] if with_absences else [])))
     return p, cols
 
 
@@ -59,20 +89,23 @@ def fit(tr, cols):
 
 
 def check():
-    p, cols = table(raw_box())
-    p = p[p.career_g >= v2_nba.MIN_CAREER_G]
+    raw = raw_box()
     cut = "2026-11-12"
-    tr, te = p[p.date < cut], p[(p.date >= cut) & (p.szn_fd >= 12) & (p.gnum >= 5)]
-    m, c = fit(tr, cols)
-    mu, ce = m.predict(te[cols]), c.predict(te[cols])
-    blend = 0.5 * mu + 0.5 * te.szn_fd
-    mae = lambda x: float(np.abs(te.fd - x).mean())
-    print(f"held out since {cut}, players averaging 12+ FD points: n={len(te)}")
-    print(f"  model MAE {mae(mu):.2f} corr {np.corrcoef(te.fd, mu)[0, 1]:.3f} | season average MAE {mae(te.szn_fd):.2f} corr {np.corrcoef(te.fd, te.szn_fd)[0, 1]:.3f}"
-          f" | 50/50 blend MAE {mae(blend):.2f} | beat the ceiling {np.mean(te.fd > ce):.0%} (target 15%) | mean actual {te.fd.mean():.1f} vs model {mu.mean():.1f}")
+    for tag, wa in (("without absences", False), ("WITH teammate absences", True)):
+        p, cols = table(raw, None, wa)
+        p = p[p.career_g >= v2_nba.MIN_CAREER_G]
+        tr, te = p[p.date < cut], p[(p.date >= cut) & (p.szn_fd >= 12) & (p.gnum >= 5)]
+        m, c = fit(tr, cols)
+        mu, ce = m.predict(te[cols]), c.predict(te[cols])
+        mae = lambda x, d=te: float(np.abs(d.fd - x).mean())
+        line = f"  {tag:24s} n={len(te)} MAE {mae(mu):.2f} corr {np.corrcoef(te.fd, mu)[0, 1]:.3f} | season avg MAE {mae(te.szn_fd):.2f} | beat ceiling {np.mean(te.fd > ce):.0%}"
+        if wa:
+            big = te.miss_min >= 25
+            line += f" | games with 25+ rotation minutes missing (n={int(big.sum())}): MAE {float(np.abs(te.fd[big] - mu[big.values]).mean()):.2f}, mean actual {te.fd[big].mean():.1f} vs model {mu[big.values].mean():.1f} vs season avg {te.szn_fd[big].mean():.1f}"
+        print(line)
 
 
-def publish():
+def publish(assume_out=()):
     frames = nba.load_frames()
     box, sched = frames["box"], frames["sched"]
     now = pd.Timestamp.now(tz="UTC")
@@ -85,34 +118,55 @@ def publish():
     cur = box[box.played].sort_values("date")
     last = cur.groupby("athlete_id").agg(name=("athlete_display_name", "last"), team=("team_abbreviation", "last"), d=("date", "last"))
     team_dates = cur.groupby("team_abbreviation").date.apply(lambda s: sorted(s.unique())[-6:][0])       # the team's 6th most recent game
+    # injury report: players listed out or doubtful are not projected, and their teammates get the learned bump
+    inj = nba.fetch_injuries(nba.team_name_map(sched))
+    forced = {v2_nfl._norm(x) for x in assume_out}
+    out_ids, out_list = set(), []
+    for a, r in last.iterrows():
+        info = inj["by_id"].get(str(int(a))) or inj["by_name"].get((nba.norm_name(r["name"]), r.team))
+        status = (info or {}).get("status") or ("Out" if v2_nfl._norm(r["name"]) in forced else None)
+        if r.team in teams and status and str(status).lower() in nba.OUT_STATUSES:
+            out_ids.add(a)
+            out_list.append({"n": v2_nfl._norm(r["name"]), "name": r["name"], "team": r.team, "status": status, "injury": (info or {}).get("injury")})
     future = [{"athlete_id": int(a), "team": r.team, "opp": teams[r.team]["opp"], "home": teams[r.team]["home"], "date": teams[r.team]["date"]}
-              for a, r in last.iterrows() if r.team in teams and r.d >= team_dates.get(r.team, "")]
+              for a, r in last.iterrows() if r.team in teams and r.d >= team_dates.get(r.team, "") and a not in out_ids]
     first_date = min((v["date"] for v in teams.values()), default=None)
     p, cols = table(raw[raw.game_date.astype(str) < (first_date or "9999")], future)
+    missing = p.attrs.get("missing", {})
     tr = p[(~p.future) & (p.career_g >= v2_nba.MIN_CAREER_G)]
     te = p[p.future & (p.career_g >= v2_nba.MIN_CAREER_G)]
     players = []
     if len(te):
         m, c = fit(tr, cols)
-        for aid, mu, ce, mins in zip(te.athlete_id, m.predict(te[cols]), c.predict(te[cols]), te.e3_minutes):
+        base = te.copy()
+        base[["miss_min", "miss_pts", "back_min"]] = 0.0            # same players as if everyone were available
+        mu, ce, mu0 = m.predict(te[cols]), c.predict(te[cols]), m.predict(base[cols])
+        for aid, a, b, a0, mins, mmiss in zip(te.athlete_id, mu, ce, mu0, te.e3_minutes, te.miss_min):
             r = last.loc[aid]
-            if mu > 1:
+            if a > 1:
                 players.append({"n": v2_nfl._norm(r["name"]), "name": r["name"], "team": r.team, "pid": str(int(aid)),
-                                "m": round(float(mu), 2), "c": round(float(max(mu, ce)), 2), "min": None if mins != mins else round(float(mins), 1)})
-    out = {"generated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="minutes"), "season": nba.SEASON, "sport": "nba", "teams": teams, "players": players}
+                                "m": round(float(a), 2), "c": round(float(max(a, b)), 2), "min": None if mins != mins else round(float(mins), 1),
+                                "boost": round(float(a - a0), 1), "miss_min": round(float(mmiss))})
+    names = last["name"].to_dict()
+    out = {"generated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="minutes"), "season": nba.SEASON, "sport": "nba", "teams": teams, "players": players,
+           "injuries_ok": bool(inj.get("ok")), "out": out_list,
+           "missing": {t: [names.get(a, str(a)) for a in ids] for t, ids in missing.items() if ids}}
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "proj_nba.json").write_text(json.dumps(out, separators=(",", ":")))
-    log(f"fanduel nba publish: {len(players)} players, {len(teams) // 2} games ({sorted({v['date'] for v in teams.values()})}) -> proj_nba.json")
+    top = sorted(players, key=lambda x: -x["boost"])[:6]
+    log(f"fanduel nba publish: {len(players)} players, {len(teams) // 2} games; injury report {'ok' if inj.get('ok') else 'UNAVAILABLE'}, {len(out_list)} out; "
+        f"biggest boosts: {[(x['name'], x['boost']) for x in top]}")
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--publish", action="store_true")
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--assume-out", default="", help="comma-separated names to treat as out (testing / manual override)")
     a = ap.parse_args()
     if a.check:
         check()
     elif a.publish:
-        publish()
+        publish([x for x in a.assume_out.split(",") if x.strip()])
     else:
         sys.exit("use --publish or --check")
