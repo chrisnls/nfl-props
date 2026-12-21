@@ -20,6 +20,7 @@ CAP = 60000
 SLOTS = ["MVP - 1.5X Points"] + ["AnyFLEX"] * 5
 MVP_POS = ("QB", "RB", "WR", "TE")
 MVP_OWN_PENALTY = 0.5
+MVP_FIELD_NOISE = 0.4      # the public spreads its MVP picks: fit to contest 138131 (Gibbs est. 44% -> 27%, actual 27%)
 MAX_OVERLAP = 4
 # "Defensive game" builds. A lineup built on average projections never takes a defense: a kicker costs about the
 # same and averages 2 points more (8.4 vs 6.2). But in 1,361 games since 2022 (pipeline/research/fd_single_def.py)
@@ -133,7 +134,7 @@ def build(args, players):
     own, own_mvp, sims = np.zeros(n), np.zeros(n), 0
     for _ in range(F.FIELD_SIMS):
         sc = pub * rng.normal(1.0, F.FIELD_NOISE, n)
-        r = optimize(pool, sc, sc, [], set())
+        r = optimize(pool, sc, sc * rng.normal(1.0, MVP_FIELD_NOISE, n), [], set())
         if r:
             own[r[1]] += 1; own[r[0]] += 1; own_mvp[r[0]] += 1; sims += 1
     own, own_mvp = own / max(sims, 1), own_mvp / max(sims, 1)

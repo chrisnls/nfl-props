@@ -402,7 +402,7 @@ $('#go').onclick = async () => {
       for (let k = 0; k < FIELD_SIMS; k++) {
         const sc = pub.map(x => x * R.normal(1, FIELD_NOISE));
         if (NBA) { const r = optNBA(pool, sc, [], new Set()); if (r) { r.forEach(x => own[x.i]++); sims++; } }
-        else if (SINGLE) { const r = optSingle(pool, sc, sc, [], new Set()); if (r) { r.flex.forEach(i => own[i]++); own[r.mvp]++; ownMvp[r.mvp]++; sims++; } }
+        else if (SINGLE) { const r = optSingle(pool, sc, sc.map(x => x * R.normal(1, 0.4)), [], new Set());   // the public spreads its MVP picks (fit to contest 138131) if (r) { r.flex.forEach(i => own[i]++); own[r.mvp]++; ownMvp[r.mvp]++; sims++; } }
         else { const r = optClassic(pool, sc, [], new Set(), {stack: k % 5 < 3 ? 1 : 0, teFlex: true}); if (r) { r.forEach(i => own[i]++); sims++; } }
         if (k % 10 === 0) { status.textContent = `Estimating ownership… ${Math.round(100 * k / FIELD_SIMS)}%`; await tick(); }
       }
