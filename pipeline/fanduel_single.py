@@ -21,9 +21,18 @@ SLOTS = ["MVP - 1.5X Points"] + ["AnyFLEX"] * 5
 MVP_POS = ("QB", "RB", "WR", "TE")
 MVP_OWN_PENALTY = 0.5
 MAX_OVERLAP = 4
+# "Defensive game" builds. A lineup built on average projections never takes a defense: a kicker costs about the
+# same and averages 2 points more (8.4 vs 6.2). But in 1,361 games since 2022 (pipeline/research/fd_single_def.py)
+# a defense was among the game's six highest scorers 36% of the time, and when a defense has a top-15% game the
+# quarterback it faces drops from 16.8 to 11.1 points while its own kicker rises from 8.4 to 10.0 (correlations
+# -0.46 and +0.25). So in tournaments every 4th lineup is built for that game script: one team's defense is locked
+# in, the QB it faces is left out, the opponent's pass catchers are marked down and its own kicker marked up.
+DEF_BUILD_EVERY = 4
+DEF_BUILD_OPP_PASS = 0.8
+DEF_BUILD_OWN_K = 1.15
 
 
-def optimize(pool, flex_score, mvp_score, prev, banned, mvp_banned=()):
+def optimize(pool, flex_score, mvp_score, prev, banned, mvp_banned=(), must=()):
     """-> (mvp index, [5 flex indices]) or None."""
     from scipy.optimize import Bounds, LinearConstraint, milp
     n = len(pool)
@@ -50,6 +59,9 @@ def optimize(pool, flex_score, mvp_score, prev, banned, mvp_banned=()):
     for lu in prev:
         v = np.zeros(n); v[list(lu)] = 1
         con(v, v, 0, MAX_OVERLAP)
+    for i in must:
+        v = np.zeros(n); v[i] = 1
+        con(v, v, 1, 1)
     ub_x = np.ones(n); ub_m = np.array([1.0 if p["pos"] in MVP_POS else 0.0 for p in pool])
     for i in banned:
         ub_x[i] = 0; ub_m[i] = 0
@@ -142,7 +154,15 @@ def build(args, players):
             fs = base * (1 - F.OWN_PENALTY * own) * noise
             ms = base * (1 - MVP_OWN_PENALTY * own_mvp) * noise
         banned = {i for i in range(n) if counts[i] >= max_exp} if args.n > 1 else set()
-        r = optimize(pool, fs, ms, prev, banned, [i for i in range(n) if mvp_counts[i] >= max_mvp] if args.n > 1 else ())
+        mvp_ban = [i for i in range(n) if mvp_counts[i] >= max_mvp] if args.n > 1 else ()
+        r, dteams = None, [p["team"] for p in pool if p["pos"] == "DEF"]
+        if args.mode != "cash" and dteams and k % DEF_BUILD_EVERY == DEF_BUILD_EVERY - 1:      # defensive-game build
+            tm = dteams[(k // DEF_BUILD_EVERY) % len(dteams)]
+            di = next(i for i, p in enumerate(pool) if p["pos"] == "DEF" and p["team"] == tm)
+            adj = np.array([DEF_BUILD_OPP_PASS if (p["opp"] == tm and p["pos"] in ("WR", "TE")) else DEF_BUILD_OWN_K if (p["team"] == tm and p["pos"] == "K") else 1.0 for p in pool])
+            r = optimize(pool, fs * adj, ms * adj, prev, banned - {di}, mvp_ban, must=[di])
+        if r is None:
+            r = optimize(pool, fs, ms, prev, banned, mvp_ban)
         if r is None:
             log(f"fanduel single-game: lineup {k + 1} infeasible with these limits; stopping"); break
         mi, fl = r

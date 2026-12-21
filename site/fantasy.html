@@ -420,7 +420,17 @@ $('#go').onclick = async () => {
         const base = pool.map((p, i) => gpp ? 0.5 * mean[i] + 0.5 * ceil[i] : mean[i]);
         const fs = base.map((b, i) => b * (gpp ? 1 - OWN_PENALTY * own[i] : 1) * noise[i]), ms = base.map((b, i) => b * (gpp ? 1 - MVP_OWN_PENALTY * ownMvp[i] : 1) * noise[i]);
         const mb = new Set(opts.n > 1 ? pool.map((p, i) => mvpCounts[i] >= Math.max(1, Math.ceil(opts.n * 0.3)) ? i : -1).filter(i => i >= 0) : []);
-        const r = optSingle(pool, fs, ms, prev, banned, mb, must); if (!r) break;
+        // "Defensive game" build (tournaments, every 4th lineup): lock one defense in; the QB it faces is left out by the
+        // DEF-vs-QB rule, the opponent's pass catchers are marked down and its own kicker up. See fanduel_single.py.
+        let r = null; const dts = pool.map((p, i) => p.pos === 'DEF' ? i : -1).filter(i => i >= 0);
+        if (gpp && dts.length && k % 4 === 3) {
+          const di = dts[Math.floor(k / 4) % dts.length], tm = pool[di].team;
+          const adj = pool.map(p => (p.opp === tm && ['WR', 'TE'].includes(p.pos)) ? 0.8 : (p.team === tm && p.pos === 'K') ? 1.15 : 1);
+          const b2 = new Set(banned); b2.delete(di);
+          r = optSingle(pool, fs.map((x, i) => x * adj[i]), ms.map((x, i) => x * adj[i]), prev, b2, mb, [...must, di]);
+        }
+        if (!r) r = optSingle(pool, fs, ms, prev, banned, mb, must);
+        if (!r) break;
         mvp = r.mvp; idx = [r.mvp, ...r.flex.sort((a, b) => pool[b].salary - pool[a].salary)]; mvpCounts[mvp]++;
       } else {
         const score = pool.map((p, i) => gpp ? (0.5 * mean[i] + 0.5 * ceil[i]) * (1 - OWN_PENALTY * own[i]) * noise[i] : mean[i]);
