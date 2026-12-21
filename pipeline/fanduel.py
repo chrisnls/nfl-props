@@ -46,8 +46,12 @@ CEIL_Q = 0.85
 SALARY_WEIGHT = 0.3
 FIELD_SIMS = 400          # simulated public lineups for the ownership estimate
 FIELD_NOISE = 0.30
-OWN_PENALTY = 0.35        # tournament score is cut by this x ownership (a 30%-owned player loses about 10%)
-OWN_CAP_FRAC = 0.75       # a lineup's total ownership may be at most this share of the field's average lineup
+# How hard tournament lineups lean away from popular players. In the 12/20 $900K contest (71,428 entries) the top 1%
+# of lineups were MORE popular than the field (total ownership 207% vs 175%; 0.6 players under 5% owned vs 1.5), and
+# re-running that slate through this tool scored: penalty 0.35 + cap -> 21st percentile on average, 0.35 -> 25th,
+# 0.15 -> 36th, none -> 43rd. One slate where the popular players hit, so a light lean is kept, not a fade.
+OWN_PENALTY = 0.10        # tournament score is cut by this x ownership (a 30%-owned player loses 3%)
+OWN_CAP_FRAC = None       # optional cap on a lineup's total ownership as a share of the field's average (0.75 = strongly contrarian)
 
 
 def fd_points(s: pd.DataFrame) -> pd.Series:
@@ -222,14 +226,22 @@ MARKET_FIT = {"QB": (3.49, 0.81), "RB": (0.25, 1.16), "WR": (1.66, 0.98), "TE": 
 MARKET_QB_MODEL = 0.5         # QBs: lines carry no rushing, and the model was as good as the lines -> average the two
 
 
+BOARD_FILE = ROOT / "site" / "data" / "props.json"      # research can point this at a history snapshot
+
+
+def gpp_shape(k: int) -> tuple[int, bool]:
+    """Tournament lineup k -> (pass catchers stacked with the QB, bring-back from the opponent?)."""
+    return (2 if k % 2 else 1), (k % 3 == 2)
+
+
 def market_scores(game_ids) -> dict:
     """{player_id: FanDuel points implied by the current board's prop lines} for players in these games who have
     their position's core line (QB pass yards, RB rush yards, WR/TE receiving yards)."""
     try:
-        board = json.loads((ROOT / "site" / "data" / "props.json").read_text())
+        board = json.loads(BOARD_FILE.read_text())
     except Exception:
         return {}
-    if board.get("mode") not in ("live", "cached"):
+    if board.get("mode", "live") not in ("live", "cached"):
         return {}
     rows = {}
     for q in board.get("props", []):
@@ -309,7 +321,9 @@ def estimate_ownership(pool, rng, n=FIELD_SIMS):
     """No site publishes ownership before lock, so simulate the field: build `n` lineups the way the public does
     (season averages and our projection, a bump for high-scoring games, lots of noise, usually a QB stack) and
     count how often each player shows up. An estimate, not data."""
-    pub = np.array([(0.5 * p["fppg"] + 0.5 * p["proj"]) if p["played"] >= 4 else p["proj"] for p in pool])
+    # players projected from prop lines: the public sees the same role the books do (a backup starting at $4,700 is
+    # the most popular player on the slate, not a 3-point afterthought), so no season-average blend for them
+    pub = np.array([(0.5 * p["fppg"] + 0.5 * p["proj"]) if (p["played"] >= 4 and not p.get("mk")) else p["proj"] for p in pool])
     pub = pub * np.array([1 + 0.15 * (p["implied"] - 22) / 10 if p["pos"] != "DEF" else 1.0 for p in pool])
     counts = np.zeros(len(pool))
     done = 0
@@ -576,7 +590,7 @@ def main():
         imp = (gm.total_line + (gm.spread_line if home else -gm.spread_line)) / 2
         pool.append({**p, "proj": round(m, 2), "ceil": round(c, 2), "snap": None if snap is None else round(snap * 100),
                      "value": round(m / p["salary"] * 1000, 2), "implied": round(float(imp), 1), "kick": kick[p["team"]],
-                     "game_id": gm.game_id, "week": int(gm.week), "pid": p.get("pid")})
+                     "game_id": gm.game_id, "week": int(gm.week), "pid": p.get("pid"), "mk": p.get("pid") in mk})
     # RB/WR/TE: average the model with the player's season average. On held-out weeks 9-14 the model alone was no
     # better than the season average at these positions (and worse at TE), and two comparable estimates average well.
     for p in pool:
@@ -615,11 +629,11 @@ def main():
     if args.mode == "gpp":
         own = estimate_ownership(pool, rng)
         field_avg = float((own ** 2).sum())               # expected total ownership of a random field lineup
-        own_cap = OWN_CAP_FRAC * field_avg
+        own_cap = OWN_CAP_FRAC * field_avg if OWN_CAP_FRAC else None
         for p, o in zip(pool, own):
             p["own"] = round(100 * float(o), 1)
         top = sorted(pool, key=lambda p: -p["own"])[:8]
-        log(f"fanduel: estimated ownership, top: {[(p['name'], p['own']) for p in top]}; field lineup total {100 * field_avg:.0f}%, our cap {100 * own_cap:.0f}%")
+        log(f"fanduel: estimated ownership, top: {[(p['name'], p['own']) for p in top]}; field lineup total {100 * field_avg:.0f}%, our cap {'none' if own_cap is None else round(100 * own_cap)}%")
     lineups, prev, counts = [], [], np.zeros(len(pool), int)
     max_exp = {"QB": max(2, math.ceil(args.n * 0.3)), "DEF": max(2, math.ceil(args.n * 0.4))}
     for k in range(args.n):
@@ -630,7 +644,7 @@ def main():
             score = (0.5 * mean + 0.5 * ceil) * (1 - OWN_PENALTY * own)
             if k:
                 score = score * rng.normal(1.0, 0.07, len(pool))
-            stack, bb = (2 if k % 2 else 1), (k % 3 == 2)
+            stack, bb = gpp_shape(k)
         banned = {i for i in range(len(pool)) if counts[i] >= max_exp.get(pool[i]["pos"], max(2, math.ceil(args.n * 0.5)))} if args.n > 1 else set()
         idx = optimize(pool, score, prev, banned, stack, bb, te_flex=args.mode == "cash", own=own, own_cap=own_cap)
         if idx is None:

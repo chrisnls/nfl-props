@@ -55,6 +55,7 @@ input[type=number]{width:74px}input[type=checkbox]{accent-color:var(--gold);widt
           <label>Lineups <input type="number" id="nLu" min="1" max="50" value="10"></label>
           <label>Contest type <select id="mode"><option value="gpp">Tournament (upside, contrarian)</option><option value="cash">Cash game (highest projection)</option></select></label>
           <label><input type="checkbox" id="allowQ"> Include questionable players</label>
+          <label>Popular players <select id="fade" title="Tournaments only. In the Dec 20 $900K contest the top 1% of lineups held MORE popular players than the field, and avoiding them cost this tool points on that slate, so the default only leans away a little."><option value="mild">lean away a little</option><option value="none">play them (pure projections)</option><option value="strong">avoid them (contrarian)</option></select></label>
           <label>Each click <select id="mix" title="The top lineup is always the highest-scoring one. A new mix nudges every projection by a few percent (they're uncertain by far more than that) so the other lineups come out different each time."><option value="fresh">builds a new mix</option><option value="same">builds the same lineups</option></select></label>
         </div>
         <div class="opts"><div class="pickwrap"><span class="plabel">Exclude players</span><div class="pick" id="exclude" data-ph="search a player to leave out"></div></div>
@@ -137,7 +138,10 @@ async function loadSaved(id){
 
 // ---------------------------------------------------------------- in-browser builder
 const TEAM_FIX = {JAC: 'JAX', LAR: 'LA'}, OUT_TAGS = new Set(['O', 'IR', 'D', 'NA']);
-const CAP = 60000, SALARY_WEIGHT = 0.3, FIELD_SIMS = 150, FIELD_NOISE = 0.30, OWN_PENALTY = 0.35, OWN_CAP_FRAC = 0.75, MVP_OWN_PENALTY = 0.5;
+const CAP = 60000, SALARY_WEIGHT = 0.3, FIELD_SIMS = 150, FIELD_NOISE = 0.30;
+// how hard tournament lineups lean away from popular players: set per run from the "Popular players" option (see fanduel.py)
+const FADE = {none: [0, null, 0], mild: [0.10, null, 0.15], strong: [0.35, 0.75, 0.5]};
+let OWN_PENALTY = 0.10, OWN_CAP_FRAC = null, MVP_OWN_PENALTY = 0.15;
 const CLASSIC_SLOTS = ['QB', 'RB', 'RB', 'WR', 'WR', 'WR', 'TE', 'FLEX', 'DEF'], SINGLE_SLOTS = ['MVP - 1.5X Points', 'AnyFLEX', 'AnyFLEX', 'AnyFLEX', 'AnyFLEX', 'AnyFLEX'];
 let PROJ = null, PROJ_NFL = null, PROJ_NBA = null, ROWS = null, HEADER = null, SINGLE = false, NBA = false, HIGHS = null, LAST = null;
 const NBA_FIX = {PHO: 'PHX', UTA: 'UTAH', WAS: 'WSH', GSW: 'GS', NOP: 'NO', NYK: 'NY', SAS: 'SA', BRK: 'BKN', CHO: 'CHA'};
@@ -386,11 +390,12 @@ $('#go').onclick = async () => {
     if (n < (SINGLE ? 6 : NBA ? 14 : 12)) { status.textContent = `Only ${n} players have projections for the selected games, not enough to build a lineup.`; return; }
     const must = opts.lock.map(nm => pool.findIndex(p => norm(p.name) === norm(nm))).filter(i => i >= 0);
     const missing = opts.lock.filter(nm => !pool.some(p => norm(p.name) === norm(nm)));
+    [OWN_PENALTY, OWN_CAP_FRAC, MVP_OWN_PENALTY] = FADE[$('#fade').value] || FADE.mild;
     const fresh = $('#mix').value === 'fresh', R = rng(7), RL = rng(fresh ? (Date.now() ^ (Math.random() * 2 ** 31)) : 7), mean = pool.map(p => p.proj), ceil = pool.map(p => p.ceil), gpp = opts.mode === 'gpp';
     // ownership: simulate the field
     let own = null, ownMvp = null, fieldAvg = null;
     if (gpp) {
-      const pub = pool.map(p => ((p.played >= 4 ? 0.5 * p.fppg + 0.5 * p.proj : p.proj)) * (!NBA && !SINGLE && p.pos !== 'DEF' ? 1 + 0.15 * (p.implied - 22) / 10 : 1));
+      const pub = pool.map(p => (((p.played >= 4 && !p.mk) ? 0.5 * p.fppg + 0.5 * p.proj : p.proj)) * (!NBA && !SINGLE && p.pos !== 'DEF' ? 1 + 0.15 * (p.implied - 22) / 10 : 1));
       own = Array(n).fill(0); ownMvp = Array(n).fill(0); let sims = 0;
       for (let k = 0; k < FIELD_SIMS; k++) {
         const sc = pub.map(x => x * R.normal(1, FIELD_NOISE));
@@ -412,7 +417,7 @@ $('#go').onclick = async () => {
       let idx, mvp = null, slotPos = null;
       if (NBA) {
         const score = pool.map((p, i) => gpp ? (0.5 * mean[i] + 0.5 * ceil[i]) * (1 - OWN_PENALTY * own[i]) * noise[i] : mean[i]);
-        const r = optNBA(pool, score, prev, banned, {must, own: gpp ? own : null, ownCap: gpp && !must.length ? OWN_CAP_FRAC * fieldAvg : null});
+        const r = optNBA(pool, score, prev, banned, {must, own: gpp ? own : null, ownCap: gpp && !must.length && OWN_CAP_FRAC ? OWN_CAP_FRAC * fieldAvg : null});
         if (!r) break;
         r.sort((a, b) => NBA_ORDER.indexOf(a.ps) - NBA_ORDER.indexOf(b.ps) || pool[b.i].salary - pool[a.i].salary);
         idx = r.map(x => x.i); slotPos = r.map(x => x.ps);
@@ -434,7 +439,7 @@ $('#go').onclick = async () => {
         mvp = r.mvp; idx = [r.mvp, ...r.flex.sort((a, b) => pool[b].salary - pool[a].salary)]; mvpCounts[mvp]++;
       } else {
         const score = pool.map((p, i) => gpp ? (0.5 * mean[i] + 0.5 * ceil[i]) * (1 - OWN_PENALTY * own[i]) * noise[i] : mean[i]);
-        const r = optClassic(pool, score, prev, banned, gpp ? {stack: k % 2 ? 2 : 1, bringBack: k % 3 === 2, own, ownCap: must.length ? null : OWN_CAP_FRAC * fieldAvg, must} : {stack: 0, teFlex: true, must});
+        const r = optClassic(pool, score, prev, banned, gpp ? {stack: k % 2 ? 2 : 1, bringBack: k % 3 === 2, own, ownCap: must.length || !OWN_CAP_FRAC ? null : OWN_CAP_FRAC * fieldAvg, must} : {stack: 0, teFlex: true, must});
         if (!r) break;
         const by = ps => r.filter(i => pool[i].pos === ps).sort((a, b) => pool[b].salary - pool[a].salary);
         const g = {QB: by('QB'), RB: by('RB'), WR: by('WR'), TE: by('TE'), DEF: by('DEF')}, need = {RB: 2, WR: 3, TE: 1};
