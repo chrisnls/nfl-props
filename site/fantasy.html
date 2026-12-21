@@ -100,7 +100,7 @@ function renderSlate(el, D, G, opt = {}){
       ${opt.head || ''}
       <a class="btn" id="dl" href="${opt.csvHref || '#'}" download="${opt.csvName || 'fanduel-lineups.csv'}">Download upload file (CSV)</a>
       <span class="muted small" style="margin-left:10px">On FanDuel's contest page: <b>Upload lineups from CSV</b> → choose this file. Check the lineups there before entering.</span>
-      ${single ? `<p class="muted small" style="margin:12px 0 0">Single game: one <b>MVP</b> (1.5× points at 1.5× salary) and five AnyFLEX, under the ${money(D.cap)} cap, with at least one player from each team. The MVP's salary and projection shown already include the 1.5×. Only quarterbacks, running backs, receivers and tight ends are used at MVP; no defense is paired with the quarterback it faces.</p>`
+      ${single ? `<p class="muted small" style="margin:12px 0 0">Single game: one <b>MVP</b> (1.5× points at 1.5× salary) and five AnyFLEX, under the ${money(D.cap)} cap, with at least one player from each team. The MVP's salary and projection shown already include the 1.5×. Only quarterbacks, running backs, receivers and tight ends are used at MVP.</p>`
         : D.format === 'nba' ? `<p class="muted small" style="margin:12px 0 0">NBA full roster: PG, SG, SF, PF, C, G/F (any guard or forward), F/C (any forward or center) and two UTIL (anyone), under the ${money(D.cap)} cap, at most 4 players from one team. Tournament builds score players on a mix of expected points and ceiling and keep lineups different from each other. Projections include the injury report as of their last refresh: players listed out aren't projected, and their teammates get the bump the model learned from past absences (usually 1 to 5 points). News after that refresh isn't in until the next one, so rebuild close to lock.</p>`
         : `<p class="muted small" style="margin:12px 0 0">Each lineup is the best legal roster the optimizer can find under the ${money(D.cap)} cap. Tournament builds score players on a mix of expected points and ceiling, pair the quarterback with at least one of his receivers, never use a quarterback or running back facing your own defense, and keep lineups different from each other.</p>`}
       ${D.field_own != null ? `<p class="muted small" style="margin:8px 0 0"><b>Ownership is estimated, not real data.</b> The tool simulates how the public builds lineups and counts how often each player appears. Popular players are marked down in tournament builds. The % next to each player is that estimate.</p>` : ''}
@@ -371,7 +371,6 @@ function optSingle(pool, fs, ms, prev, banned, mvpBanned = new Set(), must = [])
   pool.forEach((p, i) => add({[X(i)]: 1, [M(i)]: 1}, -Infinity, 1));
   for (const t of new Set(pool.map(p => p.team))) {
     add(all(p => p.team === t ? [1, 1] : [0, 0]), 1, 5);
-    if (pool.some(p => p.team === t && p.pos === 'DEF')) add(all(p => ((p.team === t && p.pos === 'DEF') || (p.opp === t && p.pos === 'QB')) ? [1, 1] : [0, 0]), -Infinity, 1);
   }
   for (const lu of prev) add(all((p, i) => lu.includes(i) ? [1, 1] : [0, 0]), -Infinity, 4);
   for (const i of must) add({[X(i)]: 1, [M(i)]: 1}, 1, 1);
@@ -428,12 +427,12 @@ $('#go').onclick = async () => {
         const base = pool.map((p, i) => gpp ? 0.5 * mean[i] + 0.5 * ceil[i] : mean[i]);
         const fs = base.map((b, i) => b * (gpp ? 1 - OWN_PENALTY * own[i] : 1) * noise[i]), ms = base.map((b, i) => b * (gpp ? 1 - MVP_OWN_PENALTY * ownMvp[i] : 1) * noise[i]);
         const mb = new Set(opts.n > 1 ? pool.map((p, i) => mvpCounts[i] >= Math.max(1, Math.ceil(opts.n * 0.3)) ? i : -1).filter(i => i >= 0) : []);
-        // "Defensive game" build (tournaments, every 4th lineup): lock one defense in; the QB it faces is left out by the
-        // DEF-vs-QB rule, the opponent's pass catchers are marked down and its own kicker up. See fanduel_single.py.
+        // "Defensive game" build (tournaments, every 4th lineup): lock one defense in; the opponent's QB and
+        // pass catchers are marked down and its own kicker up. See fanduel_single.py.
         let r = null; const dts = pool.map((p, i) => p.pos === 'DEF' ? i : -1).filter(i => i >= 0);
         if (gpp && dts.length && k % 4 === 3) {
           const di = dts[Math.floor(k / 4) % dts.length], tm = pool[di].team;
-          const adj = pool.map(p => (p.opp === tm && ['WR', 'TE'].includes(p.pos)) ? 0.8 : (p.team === tm && p.pos === 'K') ? 1.15 : 1);
+          const adj = pool.map(p => (p.opp === tm && ['QB', 'WR', 'TE'].includes(p.pos)) ? 0.8 : (p.team === tm && p.pos === 'K') ? 1.15 : 1);
           const b2 = new Set(banned); b2.delete(di);
           r = optSingle(pool, fs.map((x, i) => x * adj[i]), ms.map((x, i) => x * adj[i]), prev, b2, mb, [...must, di]);
         }

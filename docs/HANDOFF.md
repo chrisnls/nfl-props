@@ -248,3 +248,5 @@ User sent FanDuel's post-contest export for slate 138000 (71,428 entries, every 
 - **Changes:** `OWN_PENALTY` 0.35 -> 0.10, `OWN_CAP_FRAC` 0.75 -> None; the Fantasy page has a "Popular players" option (lean away a little = default / play them / avoid them = the old behaviour). `gpp_shape()` unchanged.
 - **Ownership estimate:** the field sim no longer blends season average for players projected from prop lines (pool flag `mk`). On this slate: correlation with actual 0.67 -> 0.89, average miss 3.5 -> 2.3 points; Sean Tucker 56% actual, estimate 7% -> 40%. `FIELD_NOISE` 0.15 / 0.22 fit worse than 0.30.
 - `fanduel.BOARD_FILE` lets research point prop-line projections at a history snapshot.
+
+- **Single-game DEF vs QB (12/21):** the "no defense with the QB it faces" rule now applies to multi-game slates only (user's call; the 12/20 single-game winner had DET DEF + Cousins). In single-game "defensive game" builds the opposing QB is marked down 20% with his pass catchers instead of being excluded. Must include also overrides the Q tag and pool cut-offs.

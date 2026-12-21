@@ -26,7 +26,8 @@ MAX_OVERLAP = 4
 # a defense was among the game's six highest scorers 36% of the time, and when a defense has a top-15% game the
 # quarterback it faces drops from 16.8 to 11.1 points while its own kicker rises from 8.4 to 10.0 (correlations
 # -0.46 and +0.25). So in tournaments every 4th lineup is built for that game script: one team's defense is locked
-# in, the QB it faces is left out, the opponent's pass catchers are marked down and its own kicker marked up.
+# in, the opponent's QB and pass catchers are marked down and its own kicker marked up. A defense may share a
+# lineup with the QB it faces (one game: both are in most lineups anyway; the 12/20 winner had that pairing).
 DEF_BUILD_EVERY = 4
 DEF_BUILD_OPP_PASS = 0.8
 DEF_BUILD_OWN_K = 1.15
@@ -52,10 +53,6 @@ def optimize(pool, flex_score, mvp_score, prev, banned, mvp_banned=(), must=()):
     for t in set(team):                                        # both teams represented
         tv = (team == t).astype(float)
         con(tv, tv, 1, 5)
-        dst = ((team == t) & (pos == "DEF")).astype(float)     # no defense with the QB it faces
-        if dst.sum():
-            qb = ((opp == t) & (pos == "QB")).astype(float)
-            con(dst + qb, dst + qb, 0, 1)
     for lu in prev:
         v = np.zeros(n); v[list(lu)] = 1
         con(v, v, 0, MAX_OVERLAP)
@@ -159,7 +156,7 @@ def build(args, players):
         if args.mode != "cash" and dteams and k % DEF_BUILD_EVERY == DEF_BUILD_EVERY - 1:      # defensive-game build
             tm = dteams[(k // DEF_BUILD_EVERY) % len(dteams)]
             di = next(i for i, p in enumerate(pool) if p["pos"] == "DEF" and p["team"] == tm)
-            adj = np.array([DEF_BUILD_OPP_PASS if (p["opp"] == tm and p["pos"] in ("WR", "TE")) else DEF_BUILD_OWN_K if (p["team"] == tm and p["pos"] == "K") else 1.0 for p in pool])
+            adj = np.array([DEF_BUILD_OPP_PASS if (p["opp"] == tm and p["pos"] in ("QB", "WR", "TE")) else DEF_BUILD_OWN_K if (p["team"] == tm and p["pos"] == "K") else 1.0 for p in pool])
             r = optimize(pool, fs * adj, ms * adj, prev, banned - {di}, mvp_ban, must=[di])
         if r is None:
             r = optimize(pool, fs, ms, prev, banned, mvp_ban)
