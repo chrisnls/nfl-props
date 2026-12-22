@@ -304,6 +304,7 @@ function buildPool(opts){
   if (NBA) return buildPoolNBA(opts);
   const games = new Set([...document.querySelectorAll('.gchip.on')].map(c => c.dataset.g));
   const byKey = {}; for (const p of PROJ.players) (byKey[p.n + '|' + p.pos] = byKey[p.n + '|' + p.pos] || []).push(p);
+  const curK = {}; for (const k of PROJ.kickers || []) if (k.cur) (curK[k.team] = curK[k.team] || new Set()).add(k.n);
   const excl = new Set(opts.exclude.map(norm)), lk = new Set(opts.lock.map(norm));
   let pool = [];
   for (const r of ROWS) {
@@ -311,7 +312,7 @@ function buildPool(opts){
     const T = PROJ.teams[r.team]; if (!T || T.opp !== r.opp) continue;
     let m = 0, c = 0, hit = null;
     if (r.pos === 'DEF') { const d = PROJ.def[r.team]; if (d) [m, c] = d; }
-    else if (r.pos === 'K') { if (SINGLE && r.played >= 3) { m = 0.5 * r.fppg + 0.5 * (8.5 * T.implied / 22); c = m + 4.5; } }
+    else if (r.pos === 'K') { if (SINGLE && r.played >= 3 && (!curK[r.team] || curK[r.team].has(norm(r.name)))) { /* only the kicker from his team's last game */ m = 0.5 * r.fppg + 0.5 * (8.5 * T.implied / 22); c = m + 4.5; } }
     else { const cand = byKey[norm(r.name) + '|' + r.pos] || []; hit = cand.find(x => x.team === r.team) || (cand.length === 1 ? cand[0] : null);
       if (hit) { m = hit.m; c = Math.max(hit.m, hit.c); }
       if (['RB', 'WR', 'TE'].includes(r.pos) && r.played >= 4 && m > 0 && !(hit && hit.mk)) { const ratio = c / m; m = 0.5 * m + 0.5 * r.fppg; c = m * ratio; } }

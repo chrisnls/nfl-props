@@ -407,6 +407,15 @@ def save_slate(payload: dict, header: list[str]) -> None:
     ix.write_text(json.dumps(idx[:40], separators=(",", ":")))
 
 
+def current_kickers(stats):
+    """Player ids of the kicker(s) who kicked in each team's most recent game. FanDuel lists (and prices) a team's
+    injured regular kicker with no tag: on 12/21 Harrison Butker (inactive two weeks, Justin Tucker kicking) went
+    into half the single-game lineups and scored 0 while 0.7% of the field played him."""
+    k = stats[(stats.season == SEASON) & (stats.position == "K")]
+    last = k.groupby("team").week.transform("max")
+    return set(k[k.week == last].player_id)
+
+
 def kicker_points(s: pd.DataFrame) -> pd.Series:
     z = lambda c: s[c].fillna(0) if c in s else 0
     return (3 * (z("fg_made_0_19") + z("fg_made_20_29") + z("fg_made_30_39")) + 4 * z("fg_made_40_49")
@@ -541,11 +550,12 @@ def publish():
     mk = apply_market(proj, tg)
     dproj = project_defense(stats, games, players, tg)
     kickers = stats[(stats.season == SEASON) & (stats.position == "K")].sort_values("week").groupby("player_id").agg(name=("player_display_name", "last"), team=("team", "last"))
+    cur_k = current_kickers(stats)
     out = {"generated": now.isoformat(timespec="minutes"), "season": SEASON, "teams": teams,
            "players": [{"n": v2_nfl._norm(p["name"]), "name": p["name"], "pos": p["pos"], "team": p["team"], "pid": p.get("pid"),
                         "m": round(proj[p["pid"]][0], 2), "c": round(proj[p["pid"]][1], 2), **({"mk": 1} if p["pid"] in mk else {})}
                        for p in players if p["pos"] != "DEF" and p["inj"] not in OUT_TAGS and p.get("pid") in proj and proj[p["pid"]][0] > 0],
-           "kickers": [{"n": v2_nfl._norm(r["name"]), "team": r.team, "pid": pid} for pid, r in kickers.iterrows()],
+           "kickers": [{"n": v2_nfl._norm(r["name"]), "team": r.team, "pid": pid, **({"cur": 1} if pid in cur_k else {})} for pid, r in kickers.iterrows()],
            "def": {t: [round(v[0], 2), round(v[1], 2)] for t, v in dproj.items()},
            "out": [{"n": v2_nfl._norm(p["name"]), "name": p["name"], "pos": p["pos"], "team": p["team"], "why": out_ids[p["id"]]} for p in players if p["id"] in out_ids]}
     OUT.mkdir(parents=True, exist_ok=True)

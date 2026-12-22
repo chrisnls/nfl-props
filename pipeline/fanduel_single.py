@@ -87,6 +87,7 @@ def build(args, players):
     dproj = F.project_defense(stats, games, players, tg)
     kick_ids = stats[(stats.season == SEASON) & (stats.position == "K")].sort_values("week").groupby("player_id").player_display_name.last()
     kick_by_name = {v2_nfl._norm(nm): pid for pid, nm in kick_ids.items()}
+    cur_k = F.current_kickers(stats)
     kt = f"{gm.gameday} {gm.gametime}"
     pool = []
     for p in players:
@@ -98,6 +99,8 @@ def build(args, players):
             m, c = dproj.get(p["team"], (0, 0))
         elif p["pos"] == "K":
             p["pid"] = kick_by_name.get(v2_nfl._norm(p["name"]))
+            if p["pid"] not in cur_k:                          # not the kicker in his team's last game
+                continue
             m = 0.5 * p["fppg"] + 0.5 * (8.5 * imp / 22) if p["played"] >= 3 else 0.0     # kickers track their team's scoring
             c = m + 4.5
         else:
