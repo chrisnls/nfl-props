@@ -142,6 +142,7 @@ const CAP = 60000, SALARY_WEIGHT = 0.3, FIELD_SIMS = 150, FIELD_NOISE = 0.30;
 // how hard tournament lineups lean away from popular players: set per run from the "Popular players" option (see fanduel.py)
 const FADE = {none: [0, null, 0], mild: [0.10, null, 0.15], strong: [0.35, 0.75, 0.5]};
 let OWN_PENALTY = 0.10, OWN_CAP_FRAC = null, MVP_OWN_PENALTY = 0.15;
+let CEIL_W = 0.5;   // tournament score = (1 - CEIL_W) x projection + CEIL_W x ceiling
 const CLASSIC_SLOTS = ['QB', 'RB', 'RB', 'WR', 'WR', 'WR', 'TE', 'FLEX', 'DEF'], SINGLE_SLOTS = ['MVP - 1.5X Points', 'AnyFLEX', 'AnyFLEX', 'AnyFLEX', 'AnyFLEX', 'AnyFLEX'];
 let PROJ = null, PROJ_NFL = null, PROJ_NBA = null, ROWS = null, HEADER = null, SINGLE = false, NBA = false, HIGHS = null, LAST = null;
 const NBA_FIX = {PHO: 'PHX', UTA: 'UTAH', WAS: 'WSH', GSW: 'GS', NOP: 'NO', NYK: 'NY', SAS: 'SA', BRK: 'BKN', CHO: 'CHA'};
@@ -393,6 +394,7 @@ $('#go').onclick = async () => {
     const must = opts.lock.map(nm => pool.findIndex(p => norm(p.name) === norm(nm))).filter(i => i >= 0);
     const missing = opts.lock.filter(nm => !pool.some(p => norm(p.name) === norm(nm)));
     [OWN_PENALTY, OWN_CAP_FRAC, MVP_OWN_PENALTY] = FADE[$('#fade').value] || FADE.mild;
+    CEIL_W = NBA ? 0.25 : 0.5;   // NBA: on the 12/20 slate (contest 138263) weight 0.5 / 0.25 / 0 finished 60th / 67th / 70th percentile
     const fresh = $('#mix').value === 'fresh', R = rng(7), RL = rng(fresh ? (Date.now() ^ (Math.random() * 2 ** 31)) : 7), mean = pool.map(p => p.proj), ceil = pool.map(p => p.ceil), gpp = opts.mode === 'gpp';
     // ownership: simulate the field
     let own = null, ownMvp = null, fieldAvg = null;
@@ -418,13 +420,13 @@ $('#go').onclick = async () => {
       const banned = new Set(opts.n > 1 ? pool.map((p, i) => (counts[i] >= cap(p.pos) && !must.includes(i)) ? i : -1).filter(i => i >= 0) : []);
       let idx, mvp = null, slotPos = null;
       if (NBA) {
-        const score = pool.map((p, i) => gpp ? (0.5 * mean[i] + 0.5 * ceil[i]) * (1 - OWN_PENALTY * own[i]) * noise[i] : mean[i]);
+        const score = pool.map((p, i) => gpp ? ((1 - CEIL_W) * mean[i] + CEIL_W * ceil[i]) * (1 - OWN_PENALTY * own[i]) * noise[i] : mean[i]);
         const r = optNBA(pool, score, prev, banned, {must, own: gpp ? own : null, ownCap: gpp && !must.length && OWN_CAP_FRAC ? OWN_CAP_FRAC * fieldAvg : null});
         if (!r) break;
         r.sort((a, b) => NBA_ORDER.indexOf(a.ps) - NBA_ORDER.indexOf(b.ps) || pool[b.i].salary - pool[a.i].salary);
         idx = r.map(x => x.i); slotPos = r.map(x => x.ps);
       } else if (SINGLE) {
-        const base = pool.map((p, i) => gpp ? 0.5 * mean[i] + 0.5 * ceil[i] : mean[i]);
+        const base = pool.map((p, i) => gpp ? (1 - CEIL_W) * mean[i] + CEIL_W * ceil[i] : mean[i]);
         const fs = base.map((b, i) => b * (gpp ? 1 - OWN_PENALTY * own[i] : 1) * noise[i]), ms = base.map((b, i) => b * (gpp ? 1 - MVP_OWN_PENALTY * ownMvp[i] : 1) * noise[i]);
         const mb = new Set(opts.n > 1 ? pool.map((p, i) => mvpCounts[i] >= Math.max(1, Math.ceil(opts.n * 0.3)) ? i : -1).filter(i => i >= 0) : []);
         // "Defensive game" build (tournaments, every 4th lineup): lock one defense in; the opponent's QB and
@@ -440,7 +442,7 @@ $('#go').onclick = async () => {
         if (!r) break;
         mvp = r.mvp; idx = [r.mvp, ...r.flex.sort((a, b) => pool[b].salary - pool[a].salary)]; mvpCounts[mvp]++;
       } else {
-        const score = pool.map((p, i) => gpp ? (0.5 * mean[i] + 0.5 * ceil[i]) * (1 - OWN_PENALTY * own[i]) * noise[i] : mean[i]);
+        const score = pool.map((p, i) => gpp ? ((1 - CEIL_W) * mean[i] + CEIL_W * ceil[i]) * (1 - OWN_PENALTY * own[i]) * noise[i] : mean[i]);
         const r = optClassic(pool, score, prev, banned, gpp ? {stack: k % 2 ? 2 : 1, bringBack: k % 3 === 2, own, ownCap: must.length || !OWN_CAP_FRAC ? null : OWN_CAP_FRAC * fieldAvg, must} : {stack: 0, teFlex: true, must});
         if (!r) break;
         const by = ps => r.filter(i => pool[i].pos === ps).sort((a, b) => pool[b].salary - pool[a].salary);
