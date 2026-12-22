@@ -414,7 +414,7 @@ $('#go').onclick = async () => {
       pool.forEach((p, i) => { p.own = 100 * own[i]; p.own_mvp = 100 * ownMvp[i]; });
     }
     const lineups = [], prev = [], counts = Array(n).fill(0), mvpCounts = Array(n).fill(0);
-    const cap = pos => SINGLE ? Math.max(2, Math.ceil(opts.n * 0.7)) : NBA ? Math.max(2, Math.ceil(opts.n * 0.5)) : pos === 'QB' ? Math.max(2, Math.ceil(opts.n * 0.3)) : pos === 'DEF' ? Math.max(2, Math.ceil(opts.n * 0.4)) : Math.max(2, Math.ceil(opts.n * 0.5));
+    const cap = pos => SINGLE ? (pos === 'DEF' ? Math.max(1, Math.ceil(opts.n * 0.25)) : Math.max(2, Math.ceil(opts.n * 0.7))) : NBA ? Math.max(2, Math.ceil(opts.n * 0.5)) : pos === 'QB' ? Math.max(2, Math.ceil(opts.n * 0.3)) : pos === 'DEF' ? Math.max(2, Math.ceil(opts.n * 0.4)) : Math.max(2, Math.ceil(opts.n * 0.5));
     for (let k = 0; k < opts.n; k++) {
       status.textContent = `Building lineup ${k + 1} of ${opts.n}…`; await tick();
       const noise = pool.map(() => !k ? 1 : fresh ? RL.normal(1, gpp ? 0.10 : 0.05) : gpp ? RL.normal(1, 0.07) : 1);
@@ -435,9 +435,11 @@ $('#go').onclick = async () => {
         let r = null; const dts = pool.map((p, i) => p.pos === 'DEF' ? i : -1).filter(i => i >= 0);
         if (gpp && dts.length && k % 4 === 3) {
           const di = dts[Math.floor(k / 4) % dts.length], tm = pool[di].team;
+          if (counts[di] < cap('DEF')) {   /* a defense is capped at a quarter of the lineups (12/21: it chose KC's in 49 of 68) */
           const adj = pool.map(p => (p.opp === tm && ['QB', 'WR', 'TE'].includes(p.pos)) ? 0.8 : (p.team === tm && p.pos === 'K') ? 1.15 : 1);
           const b2 = new Set(banned); b2.delete(di);
           r = optSingle(pool, fs.map((x, i) => x * adj[i]), ms.map((x, i) => x * adj[i]), prev, b2, mb, [...must, di]);
+          }
         }
         if (!r) r = optSingle(pool, fs, ms, prev, banned, mb, must);
         if (!r) break;

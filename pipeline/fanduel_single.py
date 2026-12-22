@@ -32,6 +32,8 @@ MAX_OVERLAP = 4
 DEF_BUILD_EVERY = 4
 DEF_BUILD_OPP_PASS = 0.8
 DEF_BUILD_OWN_K = 1.15
+DEF_MAX_EXP = 0.25            # one defense in at most a quarter of the lineups (12/21 NE@KC: the tool chose KC's in 49 of 68;
+                              # the top 1% of that contest had any defense in 31%, of the 12/20 one in 38%)
 
 
 def optimize(pool, flex_score, mvp_score, prev, banned, mvp_banned=(), must=()):
@@ -146,6 +148,7 @@ def build(args, players):
     log("fanduel single-game: est. MVP ownership: " + ", ".join(f"{p['name']} {p['own_mvp']}%" for p in sorted(pool, key=lambda p: -p["own_mvp"])[:6]))
     lineups, prev, counts, mvp_counts = [], [], np.zeros(n, int), np.zeros(n, int)
     max_exp, max_mvp = max(2, math.ceil(args.n * 0.7)), max(1, math.ceil(args.n * 0.3))
+    max_def = max(1, math.ceil(args.n * DEF_MAX_EXP))
     for k in range(args.n):
         if args.mode == "cash":
             fs, ms = mean.copy(), mean.copy()
@@ -154,14 +157,14 @@ def build(args, players):
             noise = rng.normal(1.0, 0.07, n) if k else np.ones(n)
             fs = base * (1 - F.OWN_PENALTY * own) * noise
             ms = base * (1 - MVP_OWN_PENALTY * own_mvp) * noise
-        banned = {i for i in range(n) if counts[i] >= max_exp} if args.n > 1 else set()
+        banned = {i for i in range(n) if counts[i] >= (max_def if pool[i]["pos"] == "DEF" else max_exp)} if args.n > 1 else set()
         mvp_ban = [i for i in range(n) if mvp_counts[i] >= max_mvp] if args.n > 1 else ()
         r, dteams = None, [p["team"] for p in pool if p["pos"] == "DEF"]
         if args.mode != "cash" and dteams and k % DEF_BUILD_EVERY == DEF_BUILD_EVERY - 1:      # defensive-game build
             tm = dteams[(k // DEF_BUILD_EVERY) % len(dteams)]
             di = next(i for i, p in enumerate(pool) if p["pos"] == "DEF" and p["team"] == tm)
             adj = np.array([DEF_BUILD_OPP_PASS if (p["opp"] == tm and p["pos"] in ("QB", "WR", "TE")) else DEF_BUILD_OWN_K if (p["team"] == tm and p["pos"] == "K") else 1.0 for p in pool])
-            r = optimize(pool, fs * adj, ms * adj, prev, banned - {di}, mvp_ban, must=[di])
+            r = optimize(pool, fs * adj, ms * adj, prev, banned - {di}, mvp_ban, must=[di]) if counts[di] < max_def else None
         if r is None:
             r = optimize(pool, fs, ms, prev, banned, mvp_ban)
         if r is None:
