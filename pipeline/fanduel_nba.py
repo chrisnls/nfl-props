@@ -13,6 +13,7 @@ can't see that; the builder pulls projections 30% toward FanDuel's salary, which
 """
 from __future__ import annotations
 
+from pathlib import Path
 import argparse
 import datetime as dt
 import json
@@ -105,16 +106,21 @@ def check():
         print(line)
 
 
-def publish(assume_out=()):
+def publish(assume_out=(), as_of=None, board_file=None, out_file=None):
+    """as_of / board_file / out_file: research only - rebuild the projections as they stood before a past slate
+    (as_of = UTC time just before lock, board_file = that moment's props.json from git) to backtest lineups."""
     frames = nba.load_frames()
     box, sched = frames["box"], frames["sched"]
-    now = pd.Timestamp.now(tz="UTC")
-    up = sched[(~sched.status_type_completed.astype(bool)) & (sched.start > now - pd.Timedelta(minutes=30)) & (sched.start < now + pd.Timedelta(hours=40))].sort_values("start")
+    now = pd.Timestamp(as_of, tz="UTC") if as_of else pd.Timestamp.now(tz="UTC")
+    done = sched.status_type_completed.astype(bool) & (not as_of)
+    up = sched[(~done) & (sched.start > now - pd.Timedelta(minutes=30)) & (sched.start < now + pd.Timedelta(hours=40))].sort_values("start")
     teams = {}
     for r in up.itertuples():
         for t, o, home in ((r.home_abbreviation, r.away_abbreviation, True), (r.away_abbreviation, r.home_abbreviation, False)):
             teams.setdefault(t, {"opp": o, "home": home, "date": r.date, "tip": r.start.isoformat(), "game_id": str(r.id)})
     raw = raw_box()
+    if as_of:                                                   # nothing from the slate's own day or later
+        box = box[box.date < min(up.date)]
     cur = box[box.played].sort_values("date")
     last = cur.groupby("athlete_id").agg(name=("athlete_display_name", "last"), team=("team_abbreviation", "last"), d=("date", "last"))
     team_dates = cur.groupby("team_abbreviation").date.apply(lambda s: sorted(s.unique())[-6:][0])       # the team's 6th most recent game
@@ -152,7 +158,7 @@ def publish(assume_out=()):
     # missed by 7.86. Small, but the lines also carry late news the injury report hasn't caught up with.
     n_mk = 0
     try:
-        board = json.loads((nba.ROOT / "site" / "data" / "nba" / "props.json").read_text())
+        board = json.loads(Path(board_file).read_text() if board_file else (nba.ROOT / "site" / "data" / "nba" / "props.json").read_text())
         gids = {v["game_id"] for v in teams.values()}
         lines = {}
         for q in board.get("props", []) if board.get("mode") in ("live", "cached") else []:
@@ -177,7 +183,7 @@ def publish(assume_out=()):
            "injuries_ok": bool(inj.get("ok")), "out": out_list,
            "missing": {t: [names.get(a, str(a)) for a in ids] for t, ids in missing.items() if ids}}
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "proj_nba.json").write_text(json.dumps(out, separators=(",", ":")))
+    (Path(out_file) if out_file else OUT / "proj_nba.json").write_text(json.dumps(out, separators=(",", ":")))
     top = sorted(players, key=lambda x: -x["boost"])[:6]
     log(f"fanduel nba publish: {len(players)} players ({n_mk} blended with prop lines), {len(teams) // 2} games; injury report {'ok' if inj.get('ok') else 'UNAVAILABLE'}, {len(out_list)} out; "
         f"biggest boosts: {[(x['name'], x['boost']) for x in top]}")
@@ -188,10 +194,11 @@ if __name__ == "__main__":
     ap.add_argument("--publish", action="store_true")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--assume-out", default="", help="comma-separated names to treat as out (testing / manual override)")
+    ap.add_argument("--as-of"); ap.add_argument("--board-file"); ap.add_argument("--out-file")
     a = ap.parse_args()
     if a.check:
         check()
     elif a.publish:
-        publish([x for x in a.assume_out.split(",") if x.strip()])
+        publish([x for x in a.assume_out.split(",") if x.strip()], as_of=a.as_of, board_file=a.board_file, out_file=a.out_file)
     else:
         sys.exit("use --publish or --check")
