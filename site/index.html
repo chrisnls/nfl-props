@@ -503,6 +503,19 @@ function bestSide(p){
   return {side, ev: q.ev, price: q.price, book: q.book, cents: q.cents, p: over ? p.p_over : 1 - p.p_over};
 }
 
+// Why a search found nobody: the board only lists players the sportsbooks have posted a line for.
+function emptyWhy(){
+  const q = (state.q || '').trim(); if (q.length < 3) return '';
+  const esc = t => String(t).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+  if (props.some(p => (p.player + ' ' + p.team + ' ' + p.opp).toLowerCase().includes(q)))
+    return `<div class="small" style="margin-top:8px">"${esc(q)}" has props on the board, but the filters above hide them.</div>`;
+  const seen = {};
+  for (const p of props) for (const t of [...(p.team_injuries || []), ...(p.opp_injuries || [])])
+    if (t && t.name && t.name.toLowerCase().includes(q)) seen[t.name + '|' + t.team] = t;
+  const hits = Object.values(seen).slice(0, 3);
+  if (hits.length) return hits.map(t => `<div class="small" style="margin-top:8px"><b>${esc(t.name)}</b> (${esc(t.team || '')}): ${esc(t.status || 'on the injury report')}${t.note ? ' — ' + esc(t.note) : ''}<br>The sportsbooks have no lines posted for him, so there is nothing to show.</div>`).join('');
+  return `<div class="small" style="margin-top:8px">The sportsbooks have no lines posted for "${esc(q)}" in the latest pull. The board only lists players with a posted line; games that have started drop off.</div>`;
+}
 function render(){
   let list = props.filter(p => state.markets.has(p.market) && (!KAL() || (p.kalshi && bestSide(p).price != null)) && (!state.side || bestSide(p).side === state.side) && strMatch(p, state.str) && (!state.games.size || state.games.has(p.game)) && (p.games.length >= state.min || isThin(p)) &&
     (!state.q || (p.player + ' ' + p.team + ' ' + p.opp).toLowerCase().includes(state.q)));
@@ -518,7 +531,7 @@ function render(){
   const demote = p => state.sort !== 'player' && p.role_change ? 1 : 0;
   list.sort((a, b) => demote(a) - demote(b) || key(a) - key(b) || a.player.localeCompare(b.player));
   const board = $('#board'); board.innerHTML = '';
-  if (!list.length) { board.innerHTML = '<div class="empty">No props match.</div>'; return; }
+  if (!list.length) { board.innerHTML = `<div class="empty">No props match.${emptyWhy()}</div>`; return; }
   // cap the main board at 300, but always show the (few) demoted role-change props under a divider
   const main = list.filter(p => !demote(p)).slice(0, 300), sunk = list.filter(demote);
   for (const p of [...main, ...sunk]) {
