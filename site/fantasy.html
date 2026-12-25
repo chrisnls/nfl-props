@@ -56,7 +56,7 @@ input[type=number]{width:74px}input[type=checkbox]{accent-color:var(--gold);widt
           <label>Contest type <select id="mode"><option value="gpp">Tournament (upside, contrarian)</option><option value="cash">Cash game (highest projection)</option></select></label>
           <label><input type="checkbox" id="allowQ"> Include questionable players</label>
           <label>Popular players <select id="fade" title="Tournaments only. Re-running this tool on four real contests (two NFL, two NBA), playing popular players finished as well as or better than leaning away every time, and avoiding them finished worst every time (5th percentile on a 3-game NBA slate)."><option value="none">play them (default)</option><option value="mild">lean away a little</option><option value="strong">avoid them (worst in every test)</option></select></label>
-          <label>Each click <select id="mix" title="The top lineup is always the highest-scoring one. A new mix nudges every projection by a few percent (they're uncertain by far more than that) so the other lineups come out different each time."><option value="fresh">builds a new mix</option><option value="same">builds the same lineups</option></select></label>
+          <label>Each click <select id="mix" title="With two or more lineups, the top one is always the highest-scoring. With a single lineup, each click builds a different strong one. A new mix nudges every projection by a few percent (they're uncertain by far more than that) so the other lineups come out different each time."><option value="fresh">builds a new mix</option><option value="same">builds the same lineups</option></select></label>
         </div>
         <div class="opts"><div class="pickwrap"><span class="plabel">Exclude players</span><div class="pick" id="exclude" data-ph="search a player to leave out"></div></div>
           <div class="pickwrap"><span class="plabel">Must include</span><div class="pick" id="lock" data-ph="search a player to put in every lineup"></div></div></div>
@@ -417,11 +417,11 @@ $('#go').onclick = async () => {
     const cap = pos => SINGLE ? (pos === 'DEF' ? Math.max(1, Math.ceil(opts.n * 0.25)) : Math.max(2, Math.ceil(opts.n * 0.7))) : NBA ? Math.max(2, Math.ceil(opts.n * 0.5)) : pos === 'QB' ? Math.max(2, Math.ceil(opts.n * 0.3)) : pos === 'DEF' ? Math.max(2, Math.ceil(opts.n * 0.4)) : Math.max(2, Math.ceil(opts.n * 0.5));
     for (let k = 0; k < opts.n; k++) {
       status.textContent = `Building lineup ${k + 1} of ${opts.n}…`; await tick();
-      const noise = pool.map(() => !k ? 1 : fresh ? RL.normal(1, gpp ? 0.10 : 0.05) : gpp ? RL.normal(1, 0.07) : 1);
+      const noise = pool.map(() => (!k && !(fresh && opts.n === 1)) ? 1 : fresh ? RL.normal(1, gpp ? 0.10 : 0.05) : gpp ? RL.normal(1, 0.07) : 1);
       const banned = new Set(opts.n > 1 ? pool.map((p, i) => (counts[i] >= cap(p.pos) && !must.includes(i)) ? i : -1).filter(i => i >= 0) : []);
       let idx, mvp = null, slotPos = null;
       if (NBA) {
-        const score = pool.map((p, i) => gpp ? ((1 - CEIL_W) * mean[i] + CEIL_W * ceil[i]) * (1 - OWN_PENALTY * own[i]) * noise[i] : mean[i]);
+        const score = pool.map((p, i) => gpp ? ((1 - CEIL_W) * mean[i] + CEIL_W * ceil[i]) * (1 - OWN_PENALTY * own[i]) * noise[i] : mean[i] * noise[i]);
         const r = optNBA(pool, score, prev, banned, {must, own: gpp ? own : null, ownCap: gpp && !must.length && OWN_CAP_FRAC ? OWN_CAP_FRAC * fieldAvg : null});
         if (!r) break;
         r.sort((a, b) => NBA_ORDER.indexOf(a.ps) - NBA_ORDER.indexOf(b.ps) || pool[b.i].salary - pool[a.i].salary);
@@ -445,7 +445,7 @@ $('#go').onclick = async () => {
         if (!r) break;
         mvp = r.mvp; idx = [r.mvp, ...r.flex.sort((a, b) => pool[b].salary - pool[a].salary)]; mvpCounts[mvp]++;
       } else {
-        const score = pool.map((p, i) => gpp ? ((1 - CEIL_W) * mean[i] + CEIL_W * ceil[i]) * (1 - OWN_PENALTY * own[i]) * noise[i] : mean[i]);
+        const score = pool.map((p, i) => gpp ? ((1 - CEIL_W) * mean[i] + CEIL_W * ceil[i]) * (1 - OWN_PENALTY * own[i]) * noise[i] : mean[i] * noise[i]);
         const r = optClassic(pool, score, prev, banned, gpp ? {stack: k % 2 ? 2 : 1, bringBack: k % 3 === 2, own, ownCap: must.length || !OWN_CAP_FRAC ? null : OWN_CAP_FRAC * fieldAvg, must} : {stack: 0, teFlex: true, must});
         if (!r) break;
         const by = ps => r.filter(i => pool[i].pos === ps).sort((a, b) => pool[b].salary - pool[a].salary);
