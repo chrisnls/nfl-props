@@ -156,11 +156,13 @@ def publish(assume_out=(), as_of=None, board_file=None, out_file=None):
     # Blend with tonight's prop lines where a player has them. On 2,847 player-games over 36 nights
     # (pipeline/research/fd_market_nba.py) the model and a line-based score each missed by 7.93 points; blended they
     # missed by 7.86. Small, but the lines also carry late news the injury report hasn't caught up with.
-    n_mk = 0
+    n_mk = 0; ln_names = []; ln_at = None
     try:
         board = json.loads(Path(board_file).read_text() if board_file else (nba.ROOT / "site" / "data" / "nba" / "props.json").read_text())
         gids = {v["game_id"] for v in teams.values()}
         lines = {}
+        ln_names = sorted({q["player"] for q in board.get("props", []) if board.get("mode") in ("live", "cached") and str(q.get("game")) in gids and (q.get("line") is not None or q.get("over"))})
+        ln_at = board.get("lines_fetched") or board.get("generated")
         for q in board.get("props", []) if board.get("mode") in ("live", "cached") else []:
             if str(q.get("game")) in gids and q.get("line") is not None and q["market"] in ("player_points", "player_rebounds", "player_assists", "player_points_rebounds_assists"):
                 lines.setdefault(str(q["pid"]), {})[q["market"]] = q["line"]
@@ -180,12 +182,12 @@ def publish(assume_out=(), as_of=None, board_file=None, out_file=None):
         log(f"fanduel nba publish: prop lines unavailable ({e})")
     names = last["name"].to_dict()
     out = {"market_n": n_mk, "generated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="minutes"), "season": nba.SEASON, "sport": "nba", "teams": teams, "players": players,
-           "injuries_ok": bool(inj.get("ok")), "out": out_list,
+           "injuries_ok": bool(inj.get("ok")), "out": out_list, **({"ln": ln_names, "ln_at": ln_at} if ln_names else {}),
            "missing": {t: [names.get(a, str(a)) for a in ids] for t, ids in missing.items() if ids}}
     OUT.mkdir(parents=True, exist_ok=True)
     (Path(out_file) if out_file else OUT / "proj_nba.json").write_text(json.dumps(out, separators=(",", ":")))
     top = sorted(players, key=lambda x: -x["boost"])[:6]
-    log(f"fanduel nba publish: {len(players)} players ({n_mk} blended with prop lines), {len(teams) // 2} games; injury report {'ok' if inj.get('ok') else 'UNAVAILABLE'}, {len(out_list)} out; "
+    log(f"fanduel nba publish: {len(players)} players ({n_mk} blended with prop lines, {len(ln_names)} with any line), {len(teams) // 2} games; injury report {'ok' if inj.get('ok') else 'UNAVAILABLE'}, {len(out_list)} out; "
         f"biggest boosts: {[(x['name'], x['boost']) for x in top]}")
 
 

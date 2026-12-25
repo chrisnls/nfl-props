@@ -144,7 +144,7 @@ const FADE = {none: [0, null, 0], mild: [0.10, null, 0.15], strong: [0.35, 0.75,
 let OWN_PENALTY = 0.10, OWN_CAP_FRAC = null, MVP_OWN_PENALTY = 0.15;
 let CEIL_W = 0.5;   // tournament score = (1 - CEIL_W) x projection + CEIL_W x ceiling
 const CLASSIC_SLOTS = ['QB', 'RB', 'RB', 'WR', 'WR', 'WR', 'TE', 'FLEX', 'DEF'], SINGLE_SLOTS = ['MVP - 1.5X Points', 'AnyFLEX', 'AnyFLEX', 'AnyFLEX', 'AnyFLEX', 'AnyFLEX'];
-let PROJ = null, PROJ_NFL = null, PROJ_NBA = null, ROWS = null, HEADER = null, SINGLE = false, NBA = false, HIGHS = null, LAST = null;
+let NOLINES = new Map(), PROJ = null, PROJ_NFL = null, PROJ_NBA = null, ROWS = null, HEADER = null, SINGLE = false, NBA = false, HIGHS = null, LAST = null;
 const NBA_FIX = {PHO: 'PHX', UTA: 'UTAH', WAS: 'WSH', GSW: 'GS', NOP: 'NO', NYK: 'NY', SAS: 'SA', BRK: 'BKN', CHO: 'CHA'};
 // FanDuel NBA full roster: PG, SG, SF, PF, C, G/F (any guard or forward), F/C (any forward or center), and two UTIL (anyone)
 const NBA_POS = ['PG', 'SG', 'SF', 'PF', 'C'], NBA_SLOTS = ['PG', 'SG', 'SF', 'PF', 'C', 'G/F', 'F/C', 'UTIL', 'UTIL'];
@@ -232,7 +232,7 @@ $('#file').onchange = async e => {
   document.querySelectorAll('.gchip').forEach(c => { if (covered.includes(c.dataset.g) && !SINGLE) c.onclick = () => c.classList.toggle('on'); });
   $('#setup').hidden = false;
   // NBA: say which injuries the projections already account for, and flag anyone FanDuel has ruled out since
-  const note = $('#injNote'); note.hidden = !NBA;
+  const note = $('#injNote'); note.hidden = !NBA; note.innerHTML = ''; findNoLines();
   if (NBA && PROJ) {
     const known = new Set((PROJ.out || []).map(o => o.n)), proj = new Set(PROJ.players.map(p => p.n)), slateTeams = new Set(ROWS.map(r => r.team));
     const late = ROWS.filter(r => r.inj === 'O' && !known.has(norm(r.name)) && proj.has(norm(r.name)) && r.fppg >= 15).map(r => `${r.name} (${r.fd_team})`);
@@ -241,17 +241,36 @@ $('#file').onchange = async e => {
       (PROJ.injuries_ok === false ? '<b style="color:var(--warn)">the injury feed was unavailable at the last refresh, so no teammate bumps are applied.</b>' : outs.length ? `${outs.length} players out on this slate (${outs.slice(0, 12).join(', ')}${outs.length > 12 ? '…' : ''}). Their teammates\' projections are raised.` : 'nobody on this slate listed out.') + '</span>' +
       (late.length ? `<div class="warn" style="margin-top:4px">FanDuel now lists these as out, but the projections were built before that: <b>${late.join(', ')}</b>. They're excluded, but their teammates aren't bumped yet. The next refresh (hourly) picks it up; rebuild then if you can.</div>` : '');
   }
+  if (NOLINES.size) {
+    const nl = [...NOLINES.values()].sort((a, b) => b.salary - a.salary);
+    note.hidden = false;
+    note.innerHTML += `<div class="warn" style="margin-top:4px">Left out because the sportsbooks have no lines posted for them while cheaper teammates have lines (lines pulled ${PROJ.ln_at ? new Date(PROJ.ln_at).toLocaleString([], {weekday: 'short', hour: 'numeric', minute: '2-digit'}) : 'at the last refresh'}): <b>${nl.slice(0, 12).map(r => `${r.name} (${r.fd_team || r.team}, ${money(r.salary)})`).join(', ')}</b>${nl.length > 12 ? ` and ${nl.length - 12} more` : ''}. That usually means a player is not expected to play much. Add one under Must include to use him anyway.</div>`;
+  }
   $('#status').textContent = !PROJ ? 'Projections file is missing; the next site build will publish it.' : covered.length < games.length ? `${games.length - covered.length} game(s) have no projections (already started or not scheduled this week) and are left out.` : (SINGLE ? '' : 'Click a game to leave it out.');
   $('#go').disabled = !PROJ || !covered.length;
 };
 
+/* A player the sportsbooks post no prop lines for, while cheaper teammates have them, is very likely not playing a real role
+   (Tank Dell, 12/24: no lines, 0 points, in 11 of our 40 lineups). On four slates 8 such players averaged 1.9 points against a
+   10.7 season average. They are left out unless set as a must-include or given a manual projection. */
+function findNoLines(){
+  NOLINES = new Map();
+  if (!PROJ || !ROWS || !(PROJ.ln || []).length) return;
+  const ln = new Set(PROJ.ln.map(norm)), sk = ROWS.filter(r => !['DEF', 'K'].includes(r.pos)), has = r => ln.has(norm(r.name));
+  for (const r of sk) {
+    if (has(r) || OUT_TAGS.has(r.inj)) continue;
+    const mates = sk.filter(q => q.team === r.team && has(q));
+    if (mates.length >= 3 && mates.filter(q => q.salary < r.salary && (NBA || q.pos === r.pos)).length >= 2) NOLINES.set(norm(r.name) + '|' + r.team, r);
+  }
+}
+const noLines = (r, opts) => NOLINES.has(norm(r.name) + '|' + r.team) && !opts.lock.map(norm).includes(norm(r.name)) && opts.over[norm(r.name)] == null;
 function buildPoolNBA(opts){
   const games = new Set([...document.querySelectorAll('.gchip.on')].map(c => c.dataset.g));
   const byName = {}; for (const p of PROJ.players) (byName[p.n] = byName[p.n] || []).push(p);
   const excl = new Set(opts.exclude.map(norm)), lk = new Set(opts.lock.map(norm));
   let pool = [];
   for (const r of ROWS) {
-    if (!games.has(r.game) || OUT_TAGS.has(r.inj) || (['Q', 'GTD', 'P'].includes(r.inj) && !opts.allowQ && !lk.has(norm(r.name))) || excl.has(norm(r.name)) || !r.elig.length) continue;
+    if (!games.has(r.game) || OUT_TAGS.has(r.inj) || (['Q', 'GTD', 'P'].includes(r.inj) && !opts.allowQ && !lk.has(norm(r.name))) || excl.has(norm(r.name)) || !r.elig.length || noLines(r, opts)) continue;
     const cand = byName[norm(r.name)] || [], hit = cand.find(x => x.team === r.team) || (cand.length === 1 ? cand[0] : null);
     let ov = opts.over[norm(r.name)];
     if (ov == null && (!hit || hit.m <= 0) && lk.has(norm(r.name)) && r.fppg > 0) ov = r.fppg;   // must-include with no projection: season average
@@ -308,7 +327,7 @@ function buildPool(opts){
   const excl = new Set(opts.exclude.map(norm)), lk = new Set(opts.lock.map(norm));
   let pool = [];
   for (const r of ROWS) {
-    if (!games.has(r.game) || OUT_TAGS.has(r.inj) || (r.inj === 'Q' && !opts.allowQ && !lk.has(norm(r.name))) || excl.has(norm(r.name))) continue;
+    if (!games.has(r.game) || OUT_TAGS.has(r.inj) || (r.inj === 'Q' && !opts.allowQ && !lk.has(norm(r.name))) || excl.has(norm(r.name)) || noLines(r, opts)) continue;
     const T = PROJ.teams[r.team]; if (!T || T.opp !== r.opp) continue;
     let m = 0, c = 0, hit = null;
     if (r.pos === 'DEF') { const d = PROJ.def[r.team]; if (d) [m, c] = d; }

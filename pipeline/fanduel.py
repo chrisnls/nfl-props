@@ -261,6 +261,20 @@ def market_scores(game_ids) -> dict:
     return out
 
 
+def players_with_lines(game_ids) -> dict:
+    """Names of players the board has any prop line for in these games, and when those lines were pulled. The
+    lineup builder leaves out a player with no lines while cheaper teammates at his position have them: on four
+    slates (pipeline/research/fd_no_lines.py) 8 such players averaged 1.9 points against a 10.7 season average."""
+    try:
+        board = json.loads(BOARD_FILE.read_text())
+    except Exception:
+        return {}
+    if board.get("mode", "live") not in ("live", "cached"):
+        return {}
+    names = sorted({q["player"] for q in board.get("props", []) if q.get("game") in game_ids and (q.get("line") is not None or q.get("over"))})
+    return {"ln": names, "ln_at": board.get("lines_fetched") or board.get("generated")} if names else {}
+
+
 def apply_market(proj: dict, tg: dict) -> set:
     """Replace the model's projection with the prop-line projection wherever lines exist (QBs: average the two).
     The ceiling keeps the model's ceiling-to-mean ratio. Returns the player ids that now run on lines."""
@@ -560,8 +574,9 @@ def publish():
            "out": [{"n": v2_nfl._norm(p["name"]), "name": p["name"], "pos": p["pos"], "team": p["team"], "why": out_ids[p["id"]]} for p in players if p["id"] in out_ids]}
     OUT.mkdir(parents=True, exist_ok=True)
     out["market_n"] = len(mk)
+    out.update(players_with_lines({g.game_id for g in tg.values()}))
     (OUT / "proj_nfl.json").write_text(json.dumps(out, separators=(",", ":")))
-    log(f"fanduel publish: {len(out['players'])} players, {len(out['def'])} defenses, {len(teams) // 2} games -> proj_nfl.json")
+    log(f"fanduel publish: {len(out['players'])} players, {len(out['def'])} defenses, {len(teams) // 2} games, {len(out.get('ln', []))} players with lines -> proj_nfl.json")
 
 
 def main():
