@@ -52,7 +52,7 @@ input[type=number]{width:74px}input[type=checkbox]{accent-color:var(--gold);widt
         <h3 style="margin-top:16px">2. Choose games and options</h3>
         <div class="games" id="games"></div>
         <div class="opts">
-          <label>Lineups <input type="number" id="nLu" min="1" max="50" value="10"></label>
+          <label>Lineups <input type="number" id="nLu" min="1" max="150" value="10"></label>
           <label>Contest type <select id="mode"><option value="gpp">Tournament (upside, contrarian)</option><option value="cash">Cash game (highest projection)</option></select></label>
           <label><input type="checkbox" id="allowQ"> Include questionable players</label>
           <label>Popular players <select id="fade" title="Tournaments only. Re-running this tool on four real contests (two NFL, two NBA), playing popular players finished as well as or better than leaning away every time, and avoiding them finished worst every time (5th percentile on a 3-game NBA slate)."><option value="none">play them (default)</option><option value="mild">lean away a little</option><option value="strong">avoid them (worst in every test)</option></select></label>
@@ -424,7 +424,7 @@ $('#go').onclick = async () => {
   try {
     status.textContent = 'Loading the optimizer…';
     if (!HIGHS) HIGHS = await Module({locateFile: f => 'vendor/highs/' + f});
-    const opts = {n: Math.max(1, Math.min(50, +$('#nLu').value || 10)), mode: $('#mode').value, allowQ: $('#allowQ').checked, exclude: PICKS.exclude.map(x => x.name), lock: PICKS.lock.map(x => x.name), over: {}};
+    const opts = {n: Math.max(1, Math.min(150, +$('#nLu').value || 10)), mode: $('#mode').value, allowQ: $('#allowQ').checked, exclude: PICKS.exclude.map(x => x.name), lock: PICKS.lock.map(x => x.name), over: {}};
     for (const x of PICKS.override) if (x.val > 0) opts.over[norm(x.name)] = +x.val;
     const pool = buildPool(opts), n = pool.length;
     if (n < (SINGLE ? 6 : NBA ? 14 : 12)) { status.textContent = `Only ${n} players have projections for the selected games, not enough to build a lineup.`; return; }
@@ -507,7 +507,8 @@ $('#go').onclick = async () => {
       pool: pool.slice().sort((a, b) => b.proj - a.proj)};
     LAST = {D, slots: NBA ? NBA_SLOTS : SINGLE ? SINGLE_SLOTS : CLASSIC_SLOTS};
     renderSlate($('#built'), D, null, {onDownload: downloadCSV});
-    status.textContent = `${lineups.length} lineup${lineups.length > 1 ? 's' : ''} built${lineups.length < opts.n ? ` (asked for ${opts.n}; no more fit the variety limits)` : ''}.${missing.length ? ` Not found or not available: ${missing.join(', ')}.` : ''} Projections updated ${new Date(PROJ.generated).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'})}.`;
+    const lp = l => l.players.reduce((a, p) => a + p.proj, 0), drop = lineups.length >= 20 ? Math.round(100 * (1 - lp(lineups[lineups.length - 1]) / lp(lineups[0]))) : 0;
+    status.textContent = `${lineups.length} lineup${lineups.length > 1 ? 's' : ''} built${lineups.length < opts.n ? ` (asked for ${opts.n}; no more fit the variety limits)` : ''}.${drop >= 3 ? ` The last lineup projects ${drop}% below the first.` : ''}${missing.length ? ` Not found or not available: ${missing.join(', ')}.` : ''} Projections updated ${new Date(PROJ.generated).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'})}.`;
     $('#built').scrollIntoView({behavior: 'smooth'});
   } catch (err) { status.textContent = 'Something went wrong: ' + err.message; }
   finally { btn.disabled = false; }
