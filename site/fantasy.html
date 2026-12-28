@@ -62,6 +62,7 @@ input[type=number]{width:74px}input[type=checkbox]{accent-color:var(--gold);widt
           <div class="pickwrap"><span class="plabel">Must include</span><div class="pick" id="lock" data-ph="search a player to put in every lineup"></div></div></div>
         <div class="opts"><div class="pickwrap" style="flex:1 1 100%"><span class="plabel">Set a projection yourself</span><div class="pick" id="override" data-num="1" data-ph="search a player, then type your points (use when news changes a role and the model hasn't caught up)"></div></div></div>
         <button class="btn" id="go">3. Generate lineups</button> <span class="muted small" id="status" style="margin-left:10px"></span>
+        <div class="warn small" id="stale" style="margin-top:8px" hidden>This page has been updated since you opened it, so you are building with an older version. <a href="#" onclick="location.reload(); return false">Reload the page</a>, then upload your file again.</div>
       </div>
     </div>
     <div id="built"></div>
@@ -402,7 +403,14 @@ function optSingle(pool, fs, ms, prev, banned, mvpBanned = new Set(), must = [])
 }
 const tick = () => new Promise(r => setTimeout(r, 0));
 
+/* A tab left open for days keeps running the code it loaded. Compare this page's source with the live copy and say so when it changed. */
+let PAGE_SRC = null;
+const pageSrc = () => fetch(location.pathname + '?v=' + Date.now(), {cache: 'no-store'}).then(r => r.ok ? r.text() : null).catch(() => null);
+pageSrc().then(t => { PAGE_SRC = t; });
+const checkStale = () => pageSrc().then(t => { if (t && PAGE_SRC && t !== PAGE_SRC) $('#stale').hidden = false; });
+setInterval(checkStale, 15 * 60 * 1000);
 $('#go').onclick = async () => {
+  checkStale();
   const btn = $('#go'), status = $('#status'); btn.disabled = true;
   try {
     status.textContent = 'Loading the optimizer…';
