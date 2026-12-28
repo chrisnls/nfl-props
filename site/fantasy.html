@@ -53,7 +53,8 @@ input[type=number]{width:74px}input[type=checkbox]{accent-color:var(--gold);widt
         <div class="games" id="games"></div>
         <div class="opts">
           <label>Lineups <input type="number" id="nLu" min="1" max="150" value="10"></label>
-          <label>Contest type <select id="mode"><option value="gpp">Tournament (upside, contrarian)</option><option value="cash">Cash game (highest projection)</option></select></label>
+          <label>Contest type <select id="mode"><option value="gpp">Tournament (upside, contrarian)</option><option value="first">Win first place (new: simulation, NFL single game)</option><option value="cash">Cash game (highest projection)</option></select></label>
+          <label id="fpNwrap" hidden title="How many entries the contest has. A bigger contest has more copies of every popular lineup, so the tool leans further toward lineups nobody else will have.">Contest entries <input type="number" id="fpN" min="100" max="500000" step="100" value="20000" style="width:90px"></label>
           <label><input type="checkbox" id="allowQ"> Include questionable players</label>
           <label>Popular players <select id="fade" title="Tournaments only. Re-running this tool on four real contests (two NFL, two NBA), playing popular players finished as well as or better than leaning away every time, and avoiding them finished worst every time (5th percentile on a 3-game NBA slate)."><option value="none">play them (default)</option><option value="mild">lean away a little</option><option value="strong">avoid them (worst in every test)</option></select></label>
           <label>Each click <select id="mix" title="With two or more lineups, the top one is always the highest-scoring. With a single lineup, each click builds a different strong one. A new mix nudges every projection by a few percent (they're uncertain by far more than that) so the other lineups come out different each time."><option value="fresh">builds a new mix</option><option value="same">builds the same lineups</option></select></label>
@@ -206,7 +207,7 @@ function parseCSV(text){
   return rows;
 }
 function rng(seed){ let a = seed >>> 0; const u = () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
-  return {normal: (m, s) => m + s * Math.sqrt(-2 * Math.log(1 - u())) * Math.cos(2 * Math.PI * u())}; }
+  return {u, normal: (m, s) => m + s * Math.sqrt(-2 * Math.log(1 - u())) * Math.cos(2 * Math.PI * u())}; }
 const polyfit = (xs, ys) => { const n = xs.length, mx = xs.reduce((a, b) => a + b, 0) / n, my = ys.reduce((a, b) => a + b, 0) / n;
   let sxy = 0, sxx = 0; for (let i = 0; i < n; i++) { sxy += (xs[i] - mx) * (ys[i] - my); sxx += (xs[i] - mx) ** 2; }
   const b1 = sxx ? sxy / sxx : 0; return [b1, my - b1 * mx]; };
@@ -413,11 +414,142 @@ function optSingle(pool, fs, ms, prev, banned, mvpBanned = new Set(), must = [],
 const tick = () => new Promise(r => setTimeout(r, 0));
 
 /* A tab left open for days keeps running the code it loaded. Compare this page's source with the live copy and say so when it changed. */
+/* ---------------- "Win first place" mode ----------------
+   Simulates the game thousands of times, with players' scores linked the way they have moved together in every game
+   since 2021 (data/fanduel/sim_nfl.json, from pipeline/research/fd_sim_params.py), simulates a public field, and keeps
+   the lineups that most often beat that field's best. Lineups the field is likely to copy are marked down (a first
+   place split seven ways pays a seventh): the copy model is fit to four real single-game contests (dup2.py numbers). */
+let SIM = null;
+const FP = {S: 40000, S1: 4000, S2: 10000, F: 3000, K: 24000, M2: 6000, M: 4000, A: [0.03, 0.25, 1], DECAY: 0.3, DUP: [11.858, 0.746, 1.099, -1.53, 0.862], NE: 40};
+function fpSd(pos, m){ const t = SIM.spread[pos]; if (!t) return Math.max(2, 0.5 * m);
+  if (pos === 'K' || pos === 'DEF') return t.sd.reduce((a, b) => a + b, 0) / t.sd.length;
+  const x = t.mean, y = t.sd, k = x.length - 1;
+  if (m <= x[0]) return y[0] * Math.sqrt(Math.max(m, 0.3) / x[0]);
+  if (m >= x[k]) return y[k] * Math.sqrt(m / x[k]);
+  let i = 1; while (m > x[i]) i++; return y[i - 1] + (y[i] - y[i - 1]) * (m - x[i - 1]) / (x[i] - x[i - 1]); }
+function fpRoles(pool){ const roles = Array(pool.length).fill(null), by = {};
+  pool.forEach((p, i) => { const k = p.team + '|' + p.pos; (by[k] = by[k] || []).push(i); });
+  for (const k in by) { const pos = k.split('|')[1]; by[k].sort((x, y) => pool[y].proj - pool[x].proj).forEach((i, r) => {
+    roles[i] = pos === 'QB' ? (r ? null : 'QB') : pos === 'RB' ? 'RB' + Math.min(r + 1, 2) : pos === 'WR' ? 'WR' + Math.min(r + 1, 3) : pos === 'TE' ? 'TE1' : pos; }); }
+  return roles; }
+function fpChol(C){ const n = C.length;
+  for (let lam = 0; lam < 1; lam += 0.05) { const L = C.map(() => new Float64Array(n)); let ok = true;
+    for (let i = 0; i < n && ok; i++) for (let j = 0; j <= i; j++) { let s = i === j ? 1 : (1 - lam) * C[i][j]; for (let k = 0; k < j; k++) s -= L[i][k] * L[j][k];
+      if (i === j) { if (s <= 1e-9) { ok = false; break; } L[i][j] = Math.sqrt(s); } else L[i][j] = s / L[j][j]; }
+    if (ok) return L; }
+  return C.map((_, i) => { const r = new Float64Array(n); r[i] = 1; return r; }); }
+function fpSimulate(pool, S, R){
+  const n = pool.length, roles = fpRoles(pool), RO = SIM.roles, C = pool.map(() => new Float64Array(n));
+  for (let i = 0; i < n; i++) for (let j = 0; j < i; j++) { const a = RO.indexOf(roles[i]), b = RO.indexOf(roles[j]); let c = 0;
+    if (a >= 0 && b >= 0 && pool[i].game === pool[j].game) c = pool[i].team === pool[j].team ? (a === b ? 0.02 : SIM.same[a][b]) : SIM.opp[a][b];
+    C[i][j] = C[j][i] = c; }
+  const L = fpChol(C), X = pool.map(() => new Float32Array(S)), e = new Float64Array(n);
+  const par = pool.map(p => { const sh = p.pos === 'DEF' ? 4 : 0, m = Math.max(p.proj, 0.2) + sh, k = Math.max(0.35, (m / fpSd(p.pos, p.proj)) ** 2); return {sh, m, a: 1 - 1 / (9 * k), b: 1 / (3 * Math.sqrt(k))}; });
+  for (let s = 0; s < S; s++) { for (let i = 0; i < n; i++) e[i] = R.normal(0, 1);
+    for (let i = 0; i < n; i++) { let z = 0; const Li = L[i]; for (let j = 0; j <= i; j++) z += Li[j] * e[j]; const q = par[i], t = Math.max(0, q.a + q.b * z); X[i][s] = q.m * t * t * t; } }
+  X.forEach((x, i) => { let t = 0; for (let s = 0; s < S; s++) t += x[s]; const f = par[i].m / (t / S), sh = par[i].sh; for (let s = 0; s < S; s++) x[s] = x[s] * f - sh; });
+  return X; }
+// the field's 99th / 99.9th percentile and best score in every simulated game; field = lineups as [[pool index, weight], ...]
+function fpThresholds(field, X, S){
+  const F = field.length, CH = 1000, sc = new Float32Array(F * CH), T = [new Float32Array(S), new Float32Array(S), new Float32Array(S)];
+  const k1 = Math.max(1, F - Math.floor(F * 0.99)), k2 = Math.max(1, F - Math.floor(F * 0.999)), top = new Float32Array(k1);   // top[] ascending: the k1 best scores
+  for (let s0 = 0; s0 < S; s0 += CH) { const m = Math.min(CH, S - s0); sc.fill(0);
+    field.forEach((l, f) => { const o = f * CH; for (const [i, w] of l) { const x = X[i]; for (let s = 0; s < m; s++) sc[o + s] += w * x[s0 + s]; } });
+    for (let s = 0; s < m; s++) { top.fill(-Infinity);
+      for (let f = 0; f < F; f++) { const v = sc[f * CH + s]; if (v > top[0]) { let j = 0; while (j + 1 < k1 && top[j + 1] < v) { top[j] = top[j + 1]; j++; } top[j] = v; } }
+      T[0][s0 + s] = top[0]; T[1][s0 + s] = top[k1 - k2]; T[2][s0 + s] = top[k1 - 1]; } }
+  return T; }
+function fpDup(pool, mvp, flex, own, ownMvp, N){ const sl = 1.5 * pool[mvp].salary + flex.reduce((t, j) => t + pool[j].salary, 0), rem = (CAP - sl) / 1000;
+  return Math.exp(FP.DUP[0] + FP.DUP[1] * Math.log(ownMvp[mvp] + 0.003) + FP.DUP[2] * flex.reduce((t, j) => t + Math.log(Math.max(own[j] - ownMvp[j], 0) + 0.01), 0) + FP.DUP[3] * rem + FP.DUP[4] * Math.max(rem - 1, 0)) * N / 20000; }
+function fpFieldSingle(pool, own, ownMvp, F, R){
+  const n = pool.length, pm = pool.map((p, i) => ['QB', 'RB', 'WR', 'TE'].includes(p.pos) ? ownMvp[i] + 0.003 : 0.004), pf = pool.map((p, i) => Math.max(own[i] - ownMvp[i], 0) + 0.006);
+  const tm = pool[0].team, out = [], w = new Float64Array(n);
+  const draw = wt => { let t = 0; for (let i = 0; i < n; i++) t += wt[i]; let r = R.u() * t; for (let i = 0; i < n; i++) { r -= wt[i]; if (r <= 0) return i; } return n - 1; };
+  for (let tries = 0; out.length < F && tries < F * 3000; tries++) {
+    const m = draw(pm); for (let i = 0; i < n; i++) w[i] = pf[i]; w[m] = 0;
+    const l = [[m, 1.5]]; let sal = 1.5 * pool[m].salary, a = pool[m].team === tm ? 1 : 0;
+    for (let k = 0; k < 5; k++) { const j = draw(w); w[j] = 0; l.push([j, 1]); sal += pool[j].salary; a += pool[j].team === tm ? 1 : 0; }
+    if (sal > CAP || a === 0 || a === 6) continue;
+    const rem = (CAP - sal) / 1000; if (R.u() > Math.exp(FP.DUP[3] * rem + FP.DUP[4] * Math.max(rem - 1, 0))) continue;   // the public spends nearly all its salary
+    out.push(l); }
+  return out; }
+// greedy portfolio: each pick is the lineup that adds the most first-place chances the picks so far don't already cover
+function fpGreedy(cands, nWant, S, ok, onPick){
+  const w = [new Float32Array(S).fill(1), new Float32Array(S).fill(1), new Float32Array(S).fill(1)], picked = [], used = new Uint8Array(cands.length);
+  while (picked.length < nWant) { let best = -1, bv = -1;
+    for (let c = 0; c < cands.length; c++) { if (used[c]) continue; const q = cands[c]; if (!ok(q)) continue; const h = q.hits; let v1 = 0, v23 = 0;
+      for (let k = 0; k < h.length; k++) { const s = h[k] >> 2, lv = h[k] & 3; v1 += w[0][s]; if (lv >= 2) v23 += FP.A[1] * w[1][s]; if (lv >= 3) v23 += FP.A[2] * w[2][s]; }
+      const v = (FP.DUPALL ? FP.A[0] * v1 / (1 + q.dup) : FP.A[0] * v1) + v23 / (1 + q.dup); if (v > bv) { bv = v; best = c; } }
+    if (best < 0) break; const q = cands[best]; used[best] = 1; picked.push(q); onPick(q);
+    for (let k = 0; k < q.hits.length; k++) { const s = q.hits[k] >> 2, lv = q.hits[k] & 3; w[0][s] *= FP.DECAY; if (lv >= 2) w[1][s] *= FP.DECAY; if (lv >= 3) w[2][s] *= FP.DECAY; } }
+  return picked; }
+async function fpSingle(pool, o){
+  const S = FP.S, n = pool.length, say = async t => { o.status.textContent = t; await tick(); };
+  await say(`Simulating the game ${S.toLocaleString()} times…`);
+  const X = fpSimulate(pool, S, o.R);
+  await say('Simulating the field…');
+  const field = fpFieldSingle(pool, o.own, o.ownMvp, FP.F, o.R), T = fpThresholds(field, X, S), Tt = T[1];
+  let muT = 0; for (let s = 0; s < S; s++) muT += Tt[s]; muT /= S; let varT = 0; for (let s = 0; s < S; s++) varT += (Tt[s] - muT) ** 2; varT /= S;
+  // enumerate every legal lineup of the top players; screen on a normal approximation of P(score >= field's top 0.1%)
+  let E = pool.map((p, i) => i); if (n > FP.NE) { const sd = pool.map(p => fpSd(p.pos, p.proj)); E = E.sort((a, b) => (o.must.includes(b) - o.must.includes(a)) || (pool[b].proj + sd[b] - pool[a].proj - sd[a])).slice(0, FP.NE); }
+  const ne = E.length, sal = E.map(i => pool[i].salary), mu = E.map(i => pool[i].proj), tmA = pool[0].team, isA = E.map(i => pool[i].team === tmA ? 1 : 0);
+  const isQB = E.map(i => pool[i].pos === 'QB' ? 1 : 0), mvpOK = E.map(i => ['QB', 'RB', 'WR', 'TE'].includes(pool[i].pos)), catcher = E.map(i => ['WR', 'TE'].includes(pool[i].pos));
+  const anyQB = isQB.some(Boolean), teamHasQB = [E.some((i, k) => isQB[k] && !isA[k]), E.some((i, k) => isQB[k] && isA[k])], isMust = E.map(i => o.must.includes(i) ? 1 : 0), nMust = isMust.reduce((a, b) => a + b, 0);
+  const mean = E.map(i => { let t = 0; const x = X[i]; for (let s = 0; s < S; s++) t += x[s]; return t / S; });
+  const cov = new Float64Array(ne * ne), cT = new Float64Array(ne);
+  for (let a = 0; a < ne; a++) { const xa = X[E[a]]; let c = 0; for (let s = 0; s < S; s++) c += (xa[s] - mean[a]) * (Tt[s] - muT); cT[a] = c / S;
+    for (let b = 0; b <= a; b++) { const xb = X[E[b]]; let v = 0; for (let s = 0; s < S; s++) v += (xa[s] - mean[a]) * (xb[s] - mean[b]); cov[a * ne + b] = cov[b * ne + a] = v / S; } }
+  await say('Checking every possible lineup…');
+  const K = FP.K, zb = new Float32Array(2 * K), cb = new Float64Array(2 * K); let nc = 0, cut = -Infinity, total = 0;
+  const minSal = Math.min(...sal), sel = new Int32Array(6), rs = new Float64Array(6);
+  const leaf = (s0, m0, c0, v0, nA, qA, qB, nm) => {
+    if (nm < nMust || nA === 0 || nA === 6 || (anyQB && !qA && !qB)) return;
+    for (let x = 0; x < 6; x++) { let r = 0; const row = sel[x] * ne; for (let y = 0; y < 6; y++) r += cov[row + sel[y]]; rs[x] = r; }
+    for (let x = 0; x < 6; x++) { const a = sel[x]; if (!mvpOK[a]) continue; const s1 = s0 + 0.5 * sal[a]; if (s1 > CAP) continue;
+      if (catcher[a] && teamHasQB[isA[a]] && !(isA[a] ? qA : qB)) continue;   // a receiver at MVP comes with his quarterback
+      total++;
+      const z = (m0 + 0.5 * mu[a] - muT) / Math.sqrt(Math.max(v0 + rs[x] + 0.25 * cov[a * ne + a] + varT - 2 * (c0 + 0.5 * cT[a]), 1e-6));
+      if (z <= cut) continue;
+      zb[nc] = z; cb[nc] = sel[0] + 64 * (sel[1] + 64 * (sel[2] + 64 * (sel[3] + 64 * (sel[4] + 64 * (sel[5] + 64 * x))))); nc++;
+      if (nc === 2 * K) { const t = zb.slice().sort(); cut = t[K]; let k = 0; for (let i = 0; i < nc; i++) if (zb[i] > cut) { zb[k] = zb[i]; cb[k] = cb[i]; k++; } nc = k; } } };
+  const rec = (d, start, s0, m0, c0, v0, nA, qA, qB, nm) => {
+    if (d === 6) return leaf(s0, m0, c0, v0, nA, qA, qB, nm);
+    for (let a = start; a <= ne - (6 - d); a++) { const s1 = s0 + sal[a]; if (s1 + (5 - d) * minSal + 0.5 * minSal > CAP) continue;
+      let v1 = v0 + cov[a * ne + a]; for (let y = 0; y < d; y++) v1 += 2 * cov[a * ne + sel[y]];
+      sel[d] = a; rec(d + 1, a + 1, s1, m0 + mu[a], c0 + cT[a], v1, nA + isA[a], qA || (isQB[a] && isA[a]), qB || (isQB[a] && !isA[a]), nm + isMust[a]); } };
+  rec(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+  if (!nc) return {lineups: [], total};
+  await say(`Scoring the best ${nc.toLocaleString()} of ${total.toLocaleString()} lineups in every simulated game…`);
+  const dec = code => { const l = []; let c = code; for (let i = 0; i < 6; i++) { l.push(E[c % 64]); c = Math.floor(c / 64); } return {l, mvp: l[c]}; };
+  const v = new Float32Array(S);
+  const score = (q, n0) => { for (let s = 0; s < n0; s++) v[s] = 0; for (const i of q.l) { const x = X[i]; for (let s = 0; s < n0; s++) v[s] += x[s]; } const xm = X[q.mvp]; for (let s = 0; s < n0; s++) v[s] += 0.5 * xm[s]; };
+  const count = (q, n0) => { score(q, n0); let c1 = 0, c2 = 0, c3 = 0; for (let s = 0; s < n0; s++) { const x = v[s]; if (x >= T[0][s]) { c1++; if (x >= T[1][s]) { c2++; if (x >= T[2][s]) c3++; } } }
+    q.c = [c1, c2, c3]; q.solo = ((FP.DUPALL ? FP.A[0] * c1 / (1 + q.dup) : FP.A[0] * c1) + (FP.A[1] * c2 + FP.A[2] * c3) / (1 + q.dup)) / n0; };
+  // stage 1: every screened lineup on the first S1 games; stage 2: the best M2 of them on all S games
+  let cands = []; const S1 = Math.min(FP.S1, S);
+  for (let i = 0; i < nc; i++) { const q = dec(cb[i]); q.dup = fpDup(pool, q.mvp, q.l.filter(j => j !== q.mvp), o.own, o.ownMvp, o.N); count(q, S1); cands.push(q); if (i % 4000 === 3999) await tick(); }
+  cands.sort((a, b) => b.solo - a.solo); cands = cands.slice(0, FP.M2);
+  for (let i = 0; i < cands.length; i++) { count(cands[i], S); if (i % 500 === 499) await tick(); }
+  cands.sort((a, b) => b.solo - a.solo); const top = cands.slice(0, FP.M);
+  for (const q of top) { score(q, S); const h = []; for (let s = 0; s < S; s++) { const x = v[s]; if (x >= T[0][s]) h.push(s << 2 | (x >= T[2][s] ? 3 : x >= T[1][s] ? 2 : 1)); } q.hits = Int32Array.from(h); }
+  await say('Choosing the set of lineups that covers the most ways to win…');
+  const cnt = new Int32Array(n), mcnt = new Int32Array(n), sets = new Set(), capP = i => (o.must.includes(i) || pool[i].pos === 'QB') ? Infinity : pool[i].pos === 'DEF' ? Math.max(1, Math.ceil(o.n * 0.25)) : Math.max(2, Math.ceil(o.n * 0.7)), capM = Math.max(1, Math.ceil(o.n * 0.35));
+  const key = q => q.l.slice().sort((a, b) => a - b).join(',');
+  const picked = fpGreedy(top, o.n, S, q => o.n === 1 || (!sets.has(key(q)) && mcnt[q.mvp] < capM && q.l.every(i => cnt[i] < capP(i))), q => { sets.add(key(q)); mcnt[q.mvp]++; q.l.forEach(i => cnt[i]++); });
+  // honest numbers: score the chosen lineups on fresh simulated games they were not picked on
+  await say('Checking the chosen lineups on fresh simulated games…');
+  const S2 = FP.S2, X2 = fpSimulate(pool, S2, o.R), T2 = fpThresholds(field, X2, S2), cv = [new Uint8Array(S2), new Uint8Array(S2)], v2 = new Float32Array(S2);
+  for (const q of picked) { v2.fill(0); for (const i of q.l) { const x = X2[i]; for (let s = 0; s < S2; s++) v2[s] += x[s]; } const xm = X2[q.mvp]; let c1 = 0, c3 = 0;
+    for (let s = 0; s < S2; s++) { const x = v2[s] + 0.5 * xm[s]; if (x >= T2[0][s]) { c1++; cv[0][s] = 1; if (x >= T2[2][s]) { c3++; cv[1][s] = 1; } } }
+    q.p = [100 * c1 / S2, 100 * c3 / S2]; }
+  const pc = a => 100 * a.reduce((x, y) => x + y, 0) / S2;
+  return {total, S, S2, field: field.length, T, X, any: [pc(cv[0]), pc(cv[1])], lineups: picked.map(q => ({mvp: q.mvp, flex: q.l.filter(i => i !== q.mvp), p: q.p, dup: q.dup}))}; }
 let PAGE_SRC = null;
 const pageSrc = () => fetch(location.pathname + '?v=' + Date.now(), {cache: 'no-store'}).then(r => r.ok ? r.text() : null).catch(() => null);
 pageSrc().then(t => { PAGE_SRC = t; });
 const checkStale = () => pageSrc().then(t => { if (t && PAGE_SRC && t !== PAGE_SRC) $('#stale').hidden = false; });
 setInterval(checkStale, 15 * 60 * 1000);
+$('#mode').addEventListener('change', () => { $('#fpNwrap').hidden = $('#mode').value !== 'first'; });
 $('#go').onclick = async () => {
   checkStale();
   const btn = $('#go'), status = $('#status'); btn.disabled = true;
@@ -432,7 +564,7 @@ $('#go').onclick = async () => {
     const missing = opts.lock.filter(nm => !pool.some(p => norm(p.name) === norm(nm)));
     [OWN_PENALTY, OWN_CAP_FRAC, MVP_OWN_PENALTY] = FADE[$('#fade').value] || FADE.none;
     CEIL_W = NBA ? 0.25 : 0.5;   // NBA: on the 12/20 slate (contest 138263) weight 0.5 / 0.25 / 0 finished 60th / 67th / 70th percentile
-    const fresh = $('#mix').value === 'fresh', R = rng(7), RL = rng(fresh ? (Date.now() ^ (Math.random() * 2 ** 31)) : 7), mean = pool.map(p => p.proj), ceil = pool.map(p => p.ceil), gpp = opts.mode === 'gpp';
+    const fresh = $('#mix').value === 'fresh', R = rng(7), RL = rng(fresh ? (Date.now() ^ (Math.random() * 2 ** 31)) : 7), mean = pool.map(p => p.proj), ceil = pool.map(p => p.ceil), first = opts.mode === 'first', gpp = opts.mode !== 'cash';
     // ownership: simulate the field
     let own = null, ownMvp = null, fieldAvg = null;
     if (gpp) {
@@ -451,7 +583,29 @@ $('#go').onclick = async () => {
     }
     const lineups = [], prev = [], counts = Array(n).fill(0), mvpCounts = Array(n).fill(0);
     const cap = pos => SINGLE ? (pos === 'DEF' ? Math.max(1, Math.ceil(opts.n * 0.25)) : Math.max(2, Math.ceil(opts.n * 0.7))) : NBA ? Math.max(2, Math.ceil(opts.n * 0.5)) : pos === 'QB' ? Math.max(2, Math.ceil(opts.n * 0.3)) : pos === 'DEF' ? Math.max(2, Math.ceil(opts.n * 0.4)) : Math.max(2, Math.ceil(opts.n * 0.5));
-    for (let k = 0; k < opts.n; k++) {
+    let fpNote = '';
+    const addLineup = (idx, mvp, slotPos, note = '') => {
+      prev.push(idx.slice()); idx.forEach(i => counts[i]++);
+      const slots = NBA ? slotPos : SINGLE ? SINGLE_SLOTS : CLASSIC_SLOTS, sum = (a, f) => a.reduce((t, i, j) => t + f(i, j), 0), mult = j => (SINGLE && j === 0) ? 1.5 : 1;
+      const qb = !SINGLE && !NBA && pool[idx[0]];
+      const teamCount = {}; idx.forEach(i => teamCount[pool[i].fd_team] = (teamCount[pool[i].fd_team] || 0) + 1);
+      lineups.push({players: idx.map((i, j) => ({...pool[i], slot: slots[j], salary: pool[i].salary * mult(j), proj: pool[i].proj * mult(j), own: gpp ? (SINGLE && j === 0 ? pool[i].own_mvp : pool[i].own) : null})),
+        salary: sum(idx, (i, j) => pool[i].salary * mult(j)), proj: +sum(idx, (i, j) => mean[i] * mult(j)).toFixed(1), ceil: +sum(idx, (i, j) => ceil[i] * mult(j)).toFixed(1),
+        own: gpp ? Math.round(100 * sum(idx, i => own[i])) : null,
+        stack: NBA ? `${Object.keys(teamCount).length} teams · most from one: ${Object.entries(teamCount).sort((a, b) => b[1] - a[1])[0].join(' ×')}` : SINGLE ? `MVP ${pool[mvp].name}${gpp ? ` (est. ${pool[mvp].own_mvp.toFixed(0)}% of the field has him at MVP)` : ''}${note}`
+          : `${qb.name} + ${idx.filter(i => pool[i].team === qb.team && ['WR', 'TE'].includes(pool[i].pos)).map(i => pool[i].name).join(', ') || 'no stack'}`});
+    };
+    if (first) {
+      if (!SINGLE || NBA) { status.textContent = 'Win-first-place mode works for NFL single-game contests so far. Choose Tournament for this slate.'; return; }
+      if (!SIM) SIM = await J('data/fanduel/sim_nfl.json');
+      if (!SIM) { status.textContent = 'Could not load the simulation data. Reload the page and try again.'; return; }
+      const res = await fpSingle(pool, {n: opts.n, must, own, ownMvp, R: RL, N: Math.max(100, +$('#fpN').value || 20000), status});
+      window.FPDBG = {res, pool};
+      for (const r of res.lineups) addLineup([r.mvp, ...r.flex.sort((a, b) => pool[b].salary - pool[a].salary)], r.mvp, null,
+        ` · in ${res.S2.toLocaleString()} simulated games: top 1% of the field ${r.p[0].toFixed(1)}% of the time, best of the whole field ${r.p[1].toFixed(2)}% · ${r.dup < 0.05 ? 'no' : 'about ' + (r.dup < 1 ? r.dup.toFixed(1) : Math.round(r.dup))} other entries expected with this exact lineup`);
+      fpNote = res.lineups.length ? ` The game was simulated ${res.S.toLocaleString()} times and ${res.total.toLocaleString()} possible lineups were checked. On ${res.S2.toLocaleString()} fresh simulated games, at least one of these lineups was the best in a simulated field of ${res.field.toLocaleString()} in ${res.any[1].toFixed(1)}% of games and in its top 1% in ${res.any[0].toFixed(0)}%. These are simulation results, not a promise.` : '';
+    }
+    for (let k = 0; k < (first ? 0 : opts.n); k++) {
       status.textContent = `Building lineup ${k + 1} of ${opts.n}…`; await tick();
       const noise = pool.map(() => (!k && !(fresh && opts.n === 1)) ? 1 : fresh ? RL.normal(1, gpp ? 0.10 : 0.05) : gpp ? RL.normal(1, 0.07) : 1);
       const banned = new Set(opts.n > 1 ? pool.map((p, i) => (counts[i] >= cap(p.pos) && !must.includes(i)) ? i : -1).filter(i => i >= 0) : []);
@@ -491,15 +645,7 @@ $('#go').onclick = async () => {
         g[extra] = g[extra].filter(i => i !== flex);
         idx = [...g.QB, ...g.RB, ...g.WR, ...g.TE, flex, ...g.DEF];
       }
-      prev.push(idx.slice()); idx.forEach(i => counts[i]++);
-      const slots = NBA ? slotPos : SINGLE ? SINGLE_SLOTS : CLASSIC_SLOTS, sum = (a, f) => a.reduce((t, i, j) => t + f(i, j), 0), mult = j => (SINGLE && j === 0) ? 1.5 : 1;
-      const qb = !SINGLE && !NBA && pool[idx[0]];
-      const teamCount = {}; idx.forEach(i => teamCount[pool[i].fd_team] = (teamCount[pool[i].fd_team] || 0) + 1);
-      lineups.push({players: idx.map((i, j) => ({...pool[i], slot: slots[j], salary: pool[i].salary * mult(j), proj: pool[i].proj * mult(j), own: gpp ? (SINGLE && j === 0 ? pool[i].own_mvp : pool[i].own) : null})),
-        salary: sum(idx, (i, j) => pool[i].salary * mult(j)), proj: +sum(idx, (i, j) => mean[i] * mult(j)).toFixed(1), ceil: +sum(idx, (i, j) => ceil[i] * mult(j)).toFixed(1),
-        own: gpp ? Math.round(100 * sum(idx, i => own[i])) : null,
-        stack: NBA ? `${Object.keys(teamCount).length} teams · most from one: ${Object.entries(teamCount).sort((a, b) => b[1] - a[1])[0].join(' ×')}` : SINGLE ? `MVP ${pool[mvp].name}${gpp ? ` (est. ${pool[mvp].own_mvp.toFixed(0)}% of the field has him at MVP)` : ''}`
-          : `${qb.name} + ${idx.filter(i => pool[i].team === qb.team && ['WR', 'TE'].includes(pool[i].pos)).map(i => pool[i].name).join(', ') || 'no stack'}`});
+      addLineup(idx, mvp, slotPos);
     }
     if (!lineups.length) { status.textContent = 'No legal lineup fits those settings. Try fewer must-include players or more games.'; return; }
     const D = {format: NBA ? 'nba' : SINGLE ? 'single' : 'classic', cap: CAP, mode: opts.mode, lineups, field_own: gpp ? Math.round(100 * fieldAvg) : null,
@@ -507,8 +653,8 @@ $('#go').onclick = async () => {
       pool: pool.slice().sort((a, b) => b.proj - a.proj)};
     LAST = {D, slots: NBA ? NBA_SLOTS : SINGLE ? SINGLE_SLOTS : CLASSIC_SLOTS};
     renderSlate($('#built'), D, null, {onDownload: downloadCSV});
-    const lp = l => l.players.reduce((a, p) => a + p.proj, 0), drop = lineups.length >= 20 ? Math.round(100 * (1 - lp(lineups[lineups.length - 1]) / lp(lineups[0]))) : 0;
-    status.textContent = `${lineups.length} lineup${lineups.length > 1 ? 's' : ''} built${lineups.length < opts.n ? ` (asked for ${opts.n}; no more fit the variety limits)` : ''}.${drop >= 3 ? ` The last lineup projects ${drop}% below the first.` : ''}${missing.length ? ` Not found or not available: ${missing.join(', ')}.` : ''} Projections updated ${new Date(PROJ.generated).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'})}.`;
+    const lp = l => l.players.reduce((a, p) => a + p.proj, 0), drop = lineups.length >= 20 && !first ? Math.round(100 * (1 - lp(lineups[lineups.length - 1]) / lp(lineups[0]))) : 0;
+    status.textContent = `${lineups.length} lineup${lineups.length > 1 ? 's' : ''} built${lineups.length < opts.n ? ` (asked for ${opts.n}; no more fit the variety limits)` : ''}.${drop >= 3 ? ` The last lineup projects ${drop}% below the first.` : ''}${fpNote}${missing.length ? ` Not found or not available: ${missing.join(', ')}.` : ''} Projections updated ${new Date(PROJ.generated).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'})}.`;
     $('#built').scrollIntoView({behavior: 'smooth'});
   } catch (err) { status.textContent = 'Something went wrong: ' + err.message; }
   finally { btn.disabled = false; }
