@@ -53,7 +53,7 @@ input[type=number]{width:74px}input[type=checkbox]{accent-color:var(--gold);widt
         <div class="games" id="games"></div>
         <div class="opts">
           <label>Lineups <input type="number" id="nLu" min="1" max="150" value="10"></label>
-          <label>Contest type <select id="mode"><option value="gpp">Tournament (upside, contrarian)</option><option value="first">Win first place (new: simulation, NFL single game)</option><option value="cash">Cash game (highest projection)</option></select></label>
+          <label>Contest type <select id="mode"><option value="gpp">Tournament (upside, contrarian)</option><option value="first">Win first place (new: NFL single game only)</option><option value="cash">Cash game (highest projection)</option></select></label>
           <label id="fpNwrap" hidden title="How many entries the contest has. A bigger contest has more copies of every popular lineup, so the tool leans further toward lineups nobody else will have.">Contest entries <input type="number" id="fpN" min="100" max="500000" step="100" value="20000" style="width:90px"></label>
           <label><input type="checkbox" id="allowQ"> Include questionable players</label>
           <label>Popular players <select id="fade" title="Tournaments only. Re-running this tool on four real contests (two NFL, two NBA), playing popular players finished as well as or better than leaning away every time, and avoiding them finished worst every time (5th percentile on a 3-game NBA slate)."><option value="none">play them (default)</option><option value="mild">lean away a little</option><option value="strong">avoid them (worst in every test)</option></select></label>
@@ -549,7 +549,7 @@ const pageSrc = () => fetch(location.pathname + '?v=' + Date.now(), {cache: 'no-
 pageSrc().then(t => { PAGE_SRC = t; });
 const checkStale = () => pageSrc().then(t => { if (t && PAGE_SRC && t !== PAGE_SRC) $('#stale').hidden = false; });
 setInterval(checkStale, 15 * 60 * 1000);
-$('#mode').addEventListener('change', () => { $('#fpNwrap').hidden = $('#mode').value !== 'first'; });
+$('#mode').addEventListener('change', () => { $('#fpNwrap').hidden = $('#mode').value !== 'first' || !SINGLE; });
 $('#go').onclick = async () => {
   checkStale();
   const btn = $('#go'), status = $('#status'); btn.disabled = true;
@@ -582,8 +582,14 @@ $('#go').onclick = async () => {
       pool.forEach((p, i) => { p.own = 100 * own[i]; p.own_mvp = 100 * ownMvp[i]; });
     }
     const lineups = [], prev = [], counts = Array(n).fill(0), mvpCounts = Array(n).fill(0);
-    const cap = pos => SINGLE ? (pos === 'DEF' ? Math.max(1, Math.ceil(opts.n * 0.25)) : Math.max(2, Math.ceil(opts.n * 0.7))) : NBA ? Math.max(2, Math.ceil(opts.n * 0.5)) : pos === 'QB' ? Math.max(2, Math.ceil(opts.n * 0.3)) : pos === 'DEF' ? Math.max(2, Math.ceil(opts.n * 0.4)) : Math.max(2, Math.ceil(opts.n * 0.5));
     let fpNote = '';
+    const cap = pos => SINGLE ? (pos === 'DEF' ? Math.max(1, Math.ceil(opts.n * 0.25)) : Math.max(2, Math.ceil(opts.n * 0.7))) : NBA ? Math.max(2, Math.ceil(opts.n * 0.5)) : pos === 'QB' ? Math.max(2, Math.ceil(opts.n * 0.3)) : pos === 'DEF' ? Math.max(2, Math.ceil(opts.n * 0.4)) : Math.max(2, Math.ceil(opts.n * 0.5));
+    const arrangeClassic = r => { const by = ps => r.filter(i => pool[i].pos === ps).sort((a, b) => pool[b].salary - pool[a].salary);
+      const g = {QB: by('QB'), RB: by('RB'), WR: by('WR'), TE: by('TE'), DEF: by('DEF')}, need = {RB: 2, WR: 3, TE: 1};
+      const extra = Object.keys(need).find(ps => g[ps].length > need[ps]);
+      const flex = g[extra].slice().sort((a, b) => (pool[b].kick > pool[a].kick ? 1 : pool[b].kick < pool[a].kick ? -1 : pool[a].salary - pool[b].salary))[0];
+      g[extra] = g[extra].filter(i => i !== flex);
+      return [...g.QB, ...g.RB, ...g.WR, ...g.TE, flex, ...g.DEF]; };
     const addLineup = (idx, mvp, slotPos, note = '') => {
       prev.push(idx.slice()); idx.forEach(i => counts[i]++);
       const slots = NBA ? slotPos : SINGLE ? SINGLE_SLOTS : CLASSIC_SLOTS, sum = (a, f) => a.reduce((t, i, j) => t + f(i, j), 0), mult = j => (SINGLE && j === 0) ? 1.5 : 1;
@@ -596,14 +602,14 @@ $('#go').onclick = async () => {
           : `${qb.name} + ${idx.filter(i => pool[i].team === qb.team && ['WR', 'TE'].includes(pool[i].pos)).map(i => pool[i].name).join(', ') || 'no stack'}`});
     };
     if (first) {
-      if (!SINGLE || NBA) { status.textContent = 'Win-first-place mode works for NFL single-game contests so far. Choose Tournament for this slate.'; return; }
+      if (!SINGLE || NBA) { status.textContent = 'Win-first-place mode works for NFL single-game contests only. On a multi-game slate it tested worse than Tournament, so choose Tournament for this one.'; return; }
       if (!SIM) SIM = await J('data/fanduel/sim_nfl.json');
       if (!SIM) { status.textContent = 'Could not load the simulation data. Reload the page and try again.'; return; }
       const res = await fpSingle(pool, {n: opts.n, must, own, ownMvp, R: RL, N: Math.max(100, +$('#fpN').value || 20000), status});
       window.FPDBG = {res, pool};
       for (const r of res.lineups) addLineup([r.mvp, ...r.flex.sort((a, b) => pool[b].salary - pool[a].salary)], r.mvp, null,
         ` · in ${res.S2.toLocaleString()} simulated games: top 1% of the field ${r.p[0].toFixed(1)}% of the time, best of the whole field ${r.p[1].toFixed(2)}% · ${r.dup < 0.05 ? 'no' : 'about ' + (r.dup < 1 ? r.dup.toFixed(1) : Math.round(r.dup))} other entries expected with this exact lineup`);
-      fpNote = res.lineups.length ? ` The game was simulated ${res.S.toLocaleString()} times and ${res.total.toLocaleString()} possible lineups were checked. On ${res.S2.toLocaleString()} fresh simulated games, at least one of these lineups was the best in a simulated field of ${res.field.toLocaleString()} in ${res.any[1].toFixed(1)}% of games and in its top 1% in ${res.any[0].toFixed(0)}%. These are simulation results, not a promise.` : '';
+      fpNote = res.lineups.length ? ` The game was simulated ${res.S.toLocaleString()} times and ${res.total.toLocaleString()} possible lineups were checked. On ${res.S2.toLocaleString()} fresh simulated games, at least one of these lineups was the best in a simulated field of ${res.field.toLocaleString()} in ${res.any[1].toFixed(1)}% and in its top 1% in ${res.any[0].toFixed(0)}%. These are simulation results, not a promise.` : '';
     }
     for (let k = 0; k < (first ? 0 : opts.n); k++) {
       status.textContent = `Building lineup ${k + 1} of ${opts.n}…`; await tick();
@@ -638,12 +644,7 @@ $('#go').onclick = async () => {
         const score = pool.map((p, i) => gpp ? ((1 - CEIL_W) * mean[i] + CEIL_W * ceil[i]) * (1 - OWN_PENALTY * own[i]) * noise[i] : mean[i] * noise[i]);
         const r = optClassic(pool, score, prev, banned, gpp ? {stack: k % 2 ? 2 : 1, bringBack: k % 3 === 2, own, ownCap: must.length || !OWN_CAP_FRAC ? null : OWN_CAP_FRAC * fieldAvg, must} : {stack: 0, teFlex: true, must});
         if (!r) break;
-        const by = ps => r.filter(i => pool[i].pos === ps).sort((a, b) => pool[b].salary - pool[a].salary);
-        const g = {QB: by('QB'), RB: by('RB'), WR: by('WR'), TE: by('TE'), DEF: by('DEF')}, need = {RB: 2, WR: 3, TE: 1};
-        const extra = Object.keys(need).find(ps => g[ps].length > need[ps]);
-        const flex = g[extra].slice().sort((a, b) => (pool[b].kick > pool[a].kick ? 1 : pool[b].kick < pool[a].kick ? -1 : pool[a].salary - pool[b].salary))[0];
-        g[extra] = g[extra].filter(i => i !== flex);
-        idx = [...g.QB, ...g.RB, ...g.WR, ...g.TE, flex, ...g.DEF];
+        idx = arrangeClassic(r);
       }
       addLineup(idx, mvp, slotPos);
     }
