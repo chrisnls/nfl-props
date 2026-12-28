@@ -386,7 +386,7 @@ function optClassic(pool, score, prev, banned, o = {}){
   for (const i of (o.must || [])) add({[i]: 1}, 1, 1);
   return solveLP(score, cons, n, pool.map((p, i) => banned.has(i) ? 0 : 1));
 }
-function optSingle(pool, fs, ms, prev, banned, mvpBanned = new Set(), must = []){
+function optSingle(pool, fs, ms, prev, banned, mvpBanned = new Set(), must = [], strict = true){
   const n = pool.length, cons = [], X = i => i, M = i => n + i;
   const add = (v, lo, hi) => cons.push({v, lo, hi}); const all = f => { const v = {}; pool.forEach((p, i) => { const [a, b] = f(p, i); if (a) v[X(i)] = a; if (b) v[M(i)] = b; }); return v; };
   add(all(() => [1, 0]), 5, 5); add(all(() => [0, 1]), 1, 1); add(all(p => [p.salary, 1.5 * p.salary]), -Infinity, CAP);
@@ -396,6 +396,15 @@ function optSingle(pool, fs, ms, prev, banned, mvpBanned = new Set(), must = [])
   }
   for (const lu of prev) add(all((p, i) => lu.includes(i) ? [1, 1] : [0, 0]), -Infinity, 4);
   for (const i of must) add({[X(i)]: 1, [M(i)]: 1}, 1, 1);
+  /* Two structures that lost in every single-game contest export so far (5 contests, 4 games, 92,000 entries): a lineup with no
+     quarterback, and a receiver or tight end at MVP without his own quarterback. Together they cashed 12-18% of the time against
+     25-28% for everything else, and almost never reached the top 1%. Our lineups never use them (the simulated public still can). */
+  if (strict && pool.some(p => p.pos === 'QB')) {
+    add(all(p => p.pos === 'QB' ? [1, 1] : [0, 0]), 1, Infinity);
+    pool.forEach((p, i) => { if (!['WR', 'TE'].includes(p.pos)) return; const v = {[M(i)]: 1}; let any = false;
+      pool.forEach((q, j) => { if (q.pos === 'QB' && q.team === p.team) { v[X(j)] = -1; any = true; } });
+      if (any) add(v, -Infinity, 0); });
+  }
   const ub = [...pool.map((p, i) => banned.has(i) ? 0 : 1), ...pool.map((p, i) => (banned.has(i) || mvpBanned.has(i) || !['QB', 'RB', 'WR', 'TE'].includes(p.pos)) ? 0 : 1)];
   const sol = solveLP([...fs, ...ms.map(x => 1.5 * x)], cons, 2 * n, ub);
   if (!sol) return null;
@@ -432,7 +441,7 @@ $('#go').onclick = async () => {
       for (let k = 0; k < FIELD_SIMS; k++) {
         const sc = pub.map(x => x * R.normal(1, FIELD_NOISE));
         if (NBA) { const r = optNBA(pool, sc, [], new Set()); if (r) { r.forEach(x => own[x.i]++); sims++; } }
-        else if (SINGLE) { /* MVP scores get extra noise: the public spreads its MVP picks (fit to contest 138131) */ const r = optSingle(pool, sc, sc.map(x => x * R.normal(1, 0.4)), [], new Set()); if (r) { r.flex.forEach(i => own[i]++); own[r.mvp]++; ownMvp[r.mvp]++; sims++; } }
+        else if (SINGLE) { /* MVP scores get extra noise: the public spreads its MVP picks (fit to contest 138131) */ const r = optSingle(pool, sc, sc.map(x => x * R.normal(1, 0.4)), [], new Set(), new Set(), [], false); if (r) { r.flex.forEach(i => own[i]++); own[r.mvp]++; ownMvp[r.mvp]++; sims++; } }
         else { const r = optClassic(pool, sc, [], new Set(), {stack: k % 5 < 3 ? 1 : 0, teFlex: true}); if (r) { r.forEach(i => own[i]++); sims++; } }
         if (k % 10 === 0) { status.textContent = `Estimating ownership… ${Math.round(100 * k / FIELD_SIMS)}%`; await tick(); }
       }

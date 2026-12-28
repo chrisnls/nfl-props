@@ -36,7 +36,7 @@ DEF_MAX_EXP = 0.25            # one defense in at most a quarter of the lineups 
                               # the top 1% of that contest had any defense in 31%, of the 12/20 one in 38%)
 
 
-def optimize(pool, flex_score, mvp_score, prev, banned, mvp_banned=(), must=()):
+def optimize(pool, flex_score, mvp_score, prev, banned, mvp_banned=(), must=(), strict=True):
     """-> (mvp index, [5 flex indices]) or None."""
     from scipy.optimize import Bounds, LinearConstraint, milp
     n = len(pool)
@@ -62,6 +62,16 @@ def optimize(pool, flex_score, mvp_score, prev, banned, mvp_banned=(), must=()):
     for i in must:
         v = np.zeros(n); v[i] = 1
         con(v, v, 1, 1)
+    # Structures that lost in every single-game export so far (5 contests, 92,000 entries): no quarterback at all, and a
+    # WR/TE at MVP without his own quarterback (cashed 12-18% vs 25-28% for the rest; ~0 in the top 1%).
+    if strict and (pos == "QB").any():
+        qv = (pos == "QB").astype(float)
+        con(qv, qv, 1, 6)
+        for i in range(n):
+            own_qb = (pos == "QB") & (team == team[i])
+            if pos[i] in ("WR", "TE") and own_qb.any():
+                mv = np.zeros(n); mv[i] = 1
+                con(-own_qb.astype(float), mv, -6, 0)
     ub_x = np.ones(n); ub_m = np.array([1.0 if p["pos"] in MVP_POS else 0.0 for p in pool])
     for i in banned:
         ub_x[i] = 0; ub_m[i] = 0
@@ -139,7 +149,7 @@ def build(args, players):
     own, own_mvp, sims = np.zeros(n), np.zeros(n), 0
     for _ in range(F.FIELD_SIMS):
         sc = pub * rng.normal(1.0, F.FIELD_NOISE, n)
-        r = optimize(pool, sc, sc * rng.normal(1.0, MVP_FIELD_NOISE, n), [], set())
+        r = optimize(pool, sc, sc * rng.normal(1.0, MVP_FIELD_NOISE, n), [], set(), strict=False)
         if r:
             own[r[1]] += 1; own[r[0]] += 1; own_mvp[r[0]] += 1; sims += 1
     own, own_mvp = own / max(sims, 1), own_mvp / max(sims, 1)
