@@ -67,6 +67,9 @@ input[type=number]{width:74px}input[type=checkbox]{accent-color:var(--gold);widt
       <label class="drop" id="drop"><input type="file" id="file" accept=".csv,text/csv"><span class="pill">Choose file</span>
         <span class="dmain"><div class="dname" id="fileName">Drop the players list here, or click to choose it</div>
         <div class="muted small" id="fileInfo">On the contest page click Download players list. NFL full-roster and single-game, NBA full-roster. The file stays in your browser.</div></span></label>
+      <label class="drop" id="drop2" style="margin-top:10px;padding:10px 16px"><input type="file" id="tmpl" accept=".csv,text/csv"><span class="pill" style="font-size:13px;padding:6px 12px">Add entries file</span>
+        <span class="dmain"><div class="dname" id="tmplName" style="font-weight:500">Optional: already reserved your entries?</div>
+        <div class="muted small" id="tmplInfo">On FanDuel go to Upcoming, click CSV edit and download the entries template. Add it here and the download will fill those reserved entries.</div></span></label>
       <div class="small" id="injNote" style="margin-top:10px" hidden></div>
       <div id="setup" hidden>
         <div class="sect"><div class="step"><i>2</i>Set up the build</div>
@@ -125,7 +128,7 @@ function renderSlate(el, D, G, opt = {}){
     <div class="panel">
       ${opt.head || ''}
       <a class="btn" id="dl" href="${opt.csvHref || '#'}" download="${opt.csvName || 'fanduel-lineups.csv'}">Download upload file (CSV)</a>
-      <span class="muted small" style="margin-left:10px">On FanDuel's contest page: <b>Upload lineups from CSV</b> → choose this file. Check the lineups there before entering.</span>
+      <span class="muted small" style="margin-left:10px"><span id="dlHelp">On FanDuel's contest page: <b>Upload lineups from CSV</b> → choose this file. Check the lineups there before entering.</span></span>
       ${single ? `<p class="muted small" style="margin:12px 0 0">Single game: one <b>MVP</b> (1.5× points at 1.5× salary) and five AnyFLEX, under the ${money(D.cap)} cap, with at least one player from each team. The MVP's salary and projection shown already include the 1.5×. Only quarterbacks, running backs, receivers and tight ends are used at MVP.</p>`
         : D.format === 'nba' ? `<p class="muted small" style="margin:12px 0 0">NBA full roster: PG, SG, SF, PF, C, G/F (any guard or forward), F/C (any forward or center) and two UTIL (anyone), under the ${money(D.cap)} cap, at most 4 players from one team. Tournament builds score players on a mix of expected points and ceiling and keep lineups different from each other. Projections include the injury report as of their last refresh: players listed out aren't projected, and their teammates get the bump the model learned from past absences (usually 1 to 5 points). News after that refresh isn't in until the next one, so rebuild close to lock.</p>`
         : `<p class="muted small" style="margin:12px 0 0">Each lineup is the best legal roster the optimizer can find under the ${money(D.cap)} cap. Tournament builds score players on a mix of expected points and ceiling, pair the quarterback with at least one of his receivers, never use a quarterback or running back facing your own defense, and keep lineups different from each other.</p>`}
@@ -685,17 +688,36 @@ $('#go').onclick = async () => {
       exposure: pool.map((p, i) => ({name: p.name, pos: p.pos, team: p.fd_team, n: counts[i]})).filter(e => e.n).sort((a, b) => b.n - a.n),
       pool: pool.slice().sort((a, b) => b.proj - a.proj)};
     LAST = {D, slots: NBA ? NBA_SLOTS : SINGLE ? SINGLE_SLOTS : CLASSIC_SLOTS};
-    renderSlate($('#built'), D, null, {onDownload: downloadCSV});
+    renderSlate($('#built'), D, null, {onDownload: downloadCSV}); showEntriesNote();
     const lp = l => l.players.reduce((a, p) => a + p.proj, 0), drop = lineups.length >= 20 && !first ? Math.round(100 * (1 - lp(lineups[lineups.length - 1]) / lp(lineups[0]))) : 0;
     status.textContent = `${lineups.length} lineup${lineups.length > 1 ? 's' : ''} built${lineups.length < opts.n ? ` (asked for ${opts.n}; no more fit the variety limits)` : ''}.${drop >= 3 ? ` The last lineup projects ${drop}% below the first.` : ''}${fpNote}${missing.length ? ` Not found or not available: ${missing.join(', ')}.` : ''} Projections updated ${new Date(PROJ.generated).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'})}.`;
     $('#built').scrollIntoView({behavior: 'smooth'});
   } catch (err) { status.textContent = 'Something went wrong: ' + err.message; }
   finally { btn.disabled = false; }
 };
+let ENTRIES = null;
+const csvCell = v => /[",\n]/.test(v) ? '"' + String(v).replace(/"/g, '""') + '"' : v;
 function downloadCSV(){
-  const csv = [LAST.slots.join(','), ...LAST.D.lineups.map(l => l.players.map(p => p.id).join(','))].join('\n') + '\n';
-  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], {type: 'text/csv'})); a.download = 'fanduel-lineups.csv'; a.click();
+  const L = LAST.D.lineups.map(l => l.players.map(p => p.id)), slate = L.length ? L[0][0].split('-')[0] : '';
+  const E = ENTRIES && ENTRIES.rows.filter(r => !slate || String(r[ENTRIES.cid] || '').split('-')[0] === slate);
+  const csv = (E && E.length ? [[...ENTRIES.lead, ...LAST.slots].join(','), ...E.slice(0, L.length).map((r, k) => [...r.map(csvCell), ...L[k]].join(','))]
+    : [LAST.slots.join(','), ...L.map(l => l.join(','))]).join('\n') + '\n';
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], {type: 'text/csv'})); a.download = E && E.length ? 'fanduel-edit-entries.csv' : 'fanduel-lineups.csv'; a.click();
 }
+function showEntriesNote(){ const n = entriesNote(), h = document.querySelector('#built #dlHelp'); if (n && h) h.textContent = n; }
+function entriesNote(){
+  if (!ENTRIES || !LAST) return ''; const L = LAST.D.lineups, slate = L.length ? L[0].players[0].id.split('-')[0] : '', E = ENTRIES.rows.filter(r => String(r[ENTRIES.cid] || '').split('-')[0] === slate);
+  if (!E.length) return `Your entries file has no entries for this slate (${slate}), so the download is a new-entries file.`;
+  return `The download fills ${Math.min(E.length, L.length)} of your ${E.length} reserved entries. On FanDuel: Upcoming → CSV edit → upload it.` + (L.length < E.length ? ` ${E.length - L.length} reserved entries get no lineup: build ${E.length} lineups to fill them all.` : L.length > E.length ? ` ${L.length - E.length} extra lineups are left out.` : '');
+}
+$('#tmpl').addEventListener('change', async e => { const fl = e.target.files[0]; if (!fl) return;
+  const rows = parseCSV((await fl.text()).replace(/^\ufeff/, '')), h = rows[0] || [], n = h.findIndex(x => !['entry_id', 'contest_id', 'contest_name', 'entry_fee'].includes(x));
+  if (h[0] !== 'entry_id' || n < 2) { ENTRIES = null; $('#tmplName').textContent = fl.name; $('#tmplInfo').textContent = "That isn't FanDuel's entries template (its first column is entry_id). Download it from Upcoming → CSV edit."; return; }
+  const body = rows.slice(1).filter(r => /^\d+$/.test((r[0] || '').trim())).map(r => r.slice(0, n).map(x => (x || '').trim()));
+  ENTRIES = {lead: h.slice(0, n), rows: body, cid: h.indexOf('contest_id')}; $('#tmplName').textContent = fl.name;
+  const contests = [...new Set(body.map(r => r[ENTRIES.cid]))].length;
+  $('#tmplInfo').textContent = `${body.length} reserved entr${body.length === 1 ? 'y' : 'ies'} in ${contests} contest${contests === 1 ? '' : 's'}. Build that many lineups and the download will fill them.`;
+  if (body.length) $('#nLu').value = Math.min(150, body.length); showEntriesNote(); });
 Promise.all([J('data/fanduel/proj_nfl.json'), J('data/fanduel/proj_nba.json')]).then(([a, b]) => { PROJ_NFL = a; PROJ_NBA = b;
   const t = p => new Date(p.generated).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
   const ng = p => new Set(Object.values(p.teams).map(x => x.game_id)).size;
