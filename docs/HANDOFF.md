@@ -290,3 +290,5 @@ User sent FanDuel's post-contest export for slate 138000 (71,428 entries, every 
   - **Multi-game slates: tried and left off.** A draft (`pipeline/research/fp_classic_draft.js`: candidates = exact best lineups under 400 simulated outcomes, same greedy) beat the simulated field in 14.9% of 20,000 fresh slates vs 12.2% for Tournament, but on the real 3-game contest 138331 its 150 lineups averaged the 39th percentile, 0 in the top 1%, best rank 5,428 of 257,245, against 59th percentile, 3 in the top 1% and best rank 180 for Tournament. Duplicates barely exist on big slates (138000: 89% of lineups distinct, winner unique; 138331: 46%). The page refuses the mode off single-game NFL.
   - The "Contest entries" box (shown only in this mode) scales the expected-duplicates estimate; default 20,000.
   - Not done: NBA; the Python CLI builders; a duplicate model for small multi-game slates.
+
+- **"Include questionable players" is ticked by default (12/28, user request).** Unticking restores the old behaviour. Players tagged out are still excluded, and the no-lines check still drops a questionable player the books have pulled.
