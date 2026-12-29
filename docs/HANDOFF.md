@@ -292,3 +292,5 @@ User sent FanDuel's post-contest export for slate 138000 (71,428 entries, every 
   - Not done: NBA; the Python CLI builders; a duplicate model for small multi-game slates.
 
 - **"Include questionable players" is ticked by default (12/28, user request).** Unticking restores the old behaviour. Players tagged out are still excluded, and the no-lines check still drops a questionable player the books have pulled.
+
+- **Build tab layout redone (12/29, user: "feels very elementary").** Numbered steps, drop zone for the players list (drag-and-drop works), labelled fields in a 3-column grid grouped Contest / Strategy / Players, a switch for questionable players, one Generate bar. IDs unchanged. Also fixed: `[hidden]` was overridden by `display:flex`, so the "Contest entries" box showed in every mode; "Popular players" is disabled outside Tournament; the player-pool table no longer widens the page on a phone.

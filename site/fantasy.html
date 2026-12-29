@@ -22,11 +22,26 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){text-align:left}th
 .num{font-family:var(--mono)}.slot{color:var(--ink3);font-size:11px;width:38px}.tag{font-size:10.5px;font-weight:700;padding:1px 5px;border-radius:5px;background:rgba(242,182,92,.15);color:var(--warn);margin-left:4px}
 .sec{color:var(--ink3);font-size:12px;letter-spacing:.08em;text-transform:uppercase;margin:22px 0 6px}
 .warn{color:var(--warn);font-size:13px}input,select{font:inherit;color:var(--ink);background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px 10px}
-.opts{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin:10px 0}.opts label{display:flex;gap:6px;align-items:center;font-size:13.5px;color:var(--ink2)}
+.step{display:flex;align-items:center;gap:10px;margin:0 0 10px;font-size:16px;font-weight:700}.step i{font-style:normal;display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:rgba(217,178,92,.14);border:1px solid var(--gold);color:var(--gold2);font-size:12.5px;font-family:var(--mono)}
+.step small{font-weight:400;color:var(--ink3);font-size:12.5px}
+[hidden]{display:none!important}.panel:has(table.pool),.lu{overflow-x:auto}
+.drop{display:flex;align-items:center;gap:14px;border:1.5px dashed var(--line);border-radius:12px;padding:14px 16px;cursor:pointer;background:rgba(255,255,255,.02);transition:border-color .15s,background .15s}
+.drop:hover,.drop.over,.drop:focus-within{border-color:var(--gold);background:rgba(217,178,92,.05)}.drop input{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
+.drop .pill{flex:none;border:1px solid var(--gold);color:var(--gold2);border-radius:9px;padding:8px 14px;font-weight:600;font-size:14px}.drop .dmain{min-width:0}.drop .dname{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sect{border-top:1px solid var(--line);margin-top:16px;padding-top:14px}.sect>.lbl{font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--ink3);margin-bottom:10px}
+.form{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 16px}.form.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media(max-width:760px){.form,.form.two{grid-template-columns:minmax(0,1fr)}.gobar .btn{width:100%}}
+.field{display:flex;flex-direction:column;gap:6px;min-width:0}.field>span{font-size:12.5px;color:var(--ink2);font-weight:600}.field>small{font-size:12px;color:var(--ink3);line-height:1.35}
+.field input[type=number],.field select{width:100%;height:38px}.field.wide{grid-column:1/-1}
+.switch{display:flex;align-items:center;gap:10px;height:38px;cursor:pointer;font-size:14px;color:var(--ink)}.switch input{position:absolute;opacity:0;width:1px;height:1px}
+.switch i{flex:none;width:38px;height:22px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);position:relative;transition:background .15s,border-color .15s}
+.switch i::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--ink3);transition:transform .15s,background .15s}
+.switch input:checked+i{background:rgba(217,178,92,.25);border-color:var(--gold)}.switch input:checked+i::after{transform:translateX(16px);background:var(--gold2)}.switch input:focus-visible+i{outline:2px solid var(--gold2);outline-offset:2px}
+.gobar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:16px;padding-top:14px}.gobar .btn{padding:12px 26px;font-size:15px}.gobar #status{flex:1 1 260px;font-size:13px;color:var(--ink2)}
+select:focus,input:focus{outline:none;border-color:var(--gold)}
 .games{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}.gchip{border:1px solid var(--line);border-radius:999px;padding:4px 11px;font-size:13px;cursor:pointer;user-select:none;color:var(--ink3)}
 .gchip.on{border-color:var(--gold);color:var(--gold2)}
-.pickwrap{flex:1 1 420px;display:flex;gap:10px;align-items:flex-start;min-width:0}.plabel{padding-top:9px;white-space:nowrap;color:var(--ink2,inherit)}
-.pick{position:relative;flex:1;min-width:0;display:flex;flex-wrap:wrap;gap:6px;align-items:center;border:1px solid var(--line);border-radius:10px;padding:5px 8px;background:rgba(255,255,255,.03)}
+.pick{position:relative;flex:1;min-width:0;display:flex;flex-wrap:wrap;gap:6px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:4px 8px;min-height:38px;background:var(--panel2)}
 .pick input.q{flex:1 1 140px;min-width:120px;border:0;background:transparent;color:inherit;font:inherit;padding:4px 2px;outline:none}
 .pick .chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--gold);color:var(--gold2);border-radius:999px;padding:2px 6px 2px 10px;font-size:13px;white-space:nowrap}
 .pick .chip button{border:0;background:transparent;color:inherit;cursor:pointer;font:inherit;padding:0 4px;line-height:1}
@@ -43,26 +58,30 @@ input[type=number]{width:74px}input[type=checkbox]{accent-color:var(--gold);widt
   <div class="tabs"><button class="tabb on" data-t="build">Build lineups</button><button class="tabb" data-t="saved">Saved &amp; graded</button></div>
   <div id="build">
     <div class="panel">
-      <h3>1. Upload FanDuel's player list</h3>
-      <div class="muted small" style="margin-bottom:8px">On the contest page click <b>Download players list</b>, then choose that file here. Works for NFL full-roster and single-game contests and NBA full-roster contests. The file stays in your browser.</div>
-      <input type="file" id="file" accept=".csv,text/csv">
-      <span class="muted small" id="fileInfo" style="margin-left:8px"></span>
-      <div class="small" id="injNote" style="margin-top:8px" hidden></div>
+      <div class="step"><i>1</i>Upload FanDuel's player list</div>
+      <label class="drop" id="drop"><input type="file" id="file" accept=".csv,text/csv"><span class="pill">Choose file</span>
+        <span class="dmain"><div class="dname" id="fileName">Drop the players list here, or click to choose it</div>
+        <div class="muted small" id="fileInfo">On the contest page click Download players list. NFL full-roster and single-game, NBA full-roster. The file stays in your browser.</div></span></label>
+      <div class="small" id="injNote" style="margin-top:10px" hidden></div>
       <div id="setup" hidden>
-        <h3 style="margin-top:16px">2. Choose games and options</h3>
-        <div class="games" id="games"></div>
-        <div class="opts">
-          <label>Lineups <input type="number" id="nLu" min="1" max="150" value="10"></label>
-          <label>Contest type <select id="mode"><option value="gpp">Tournament (upside, contrarian)</option><option value="first">Win first place (new: NFL single game only)</option><option value="cash">Cash game (highest projection)</option></select></label>
-          <label id="fpNwrap" hidden title="How many entries the contest has. A bigger contest has more copies of every popular lineup, so the tool leans further toward lineups nobody else will have.">Contest entries <input type="number" id="fpN" min="100" max="500000" step="100" value="20000" style="width:90px"></label>
-          <label><input type="checkbox" id="allowQ" checked> Include questionable players</label>
-          <label>Popular players <select id="fade" title="Tournaments only. Re-running this tool on four real contests (two NFL, two NBA), playing popular players finished as well as or better than leaning away every time, and avoiding them finished worst every time (5th percentile on a 3-game NBA slate)."><option value="none">play them (default)</option><option value="mild">lean away a little</option><option value="strong">avoid them (worst in every test)</option></select></label>
-          <label>Each click <select id="mix" title="With two or more lineups, the top one is always the highest-scoring. With a single lineup, each click builds a different strong one. A new mix nudges every projection by a few percent (they're uncertain by far more than that) so the other lineups come out different each time."><option value="fresh">builds a new mix</option><option value="same">builds the same lineups</option></select></label>
-        </div>
-        <div class="opts"><div class="pickwrap"><span class="plabel">Exclude players</span><div class="pick" id="exclude" data-ph="search a player to leave out"></div></div>
-          <div class="pickwrap"><span class="plabel">Must include</span><div class="pick" id="lock" data-ph="search a player to put in every lineup"></div></div></div>
-        <div class="opts"><div class="pickwrap" style="flex:1 1 100%"><span class="plabel">Set a projection yourself</span><div class="pick" id="override" data-num="1" data-ph="search a player, then type your points (use when news changes a role and the model hasn't caught up)"></div></div></div>
-        <button class="btn" id="go">3. Generate lineups</button> <span class="muted small" id="status" style="margin-left:10px"></span>
+        <div class="sect"><div class="step"><i>2</i>Set up the build</div>
+          <div class="lbl">Games</div><div class="games" id="games"></div></div>
+        <div class="sect"><div class="lbl">Contest</div><div class="form">
+          <label class="field"><span>Lineups</span><input type="number" id="nLu" min="1" max="150" value="10"><small>Up to 150 per click</small></label>
+          <label class="field"><span>Contest type</span><select id="mode"><option value="gpp">Tournament</option><option value="first">Win first place (NFL single game)</option><option value="cash">Cash game</option></select><small id="modeHelp"></small></label>
+          <label class="field" id="fpNwrap" hidden title="How many entries the contest has. A bigger contest has more copies of every popular lineup, so the tool leans further toward lineups nobody else will have."><span>Contest entries</span><input type="number" id="fpN" min="100" max="500000" step="100" value="20000"><small>Bigger contests have more copied lineups</small></label>
+        </div></div>
+        <div class="sect"><div class="lbl">Strategy</div><div class="form">
+          <label class="field"><span>Popular players</span><select id="fade" title="Tournaments only. Re-running this tool on real contests, playing popular players finished as well as or better than leaning away every time, and avoiding them finished worst every time."><option value="none">Play them (default)</option><option value="mild">Lean away a little</option><option value="strong">Avoid them (worst in every test)</option></select><small>Tournament only</small></label>
+          <label class="field"><span>Each click</span><select id="mix" title="With two or more lineups, the top one is always the highest-scoring. With a single lineup, each click builds a different strong one. A new mix nudges every projection by a few percent (they're uncertain by far more than that) so the other lineups come out different each time."><option value="fresh">Builds a new mix</option><option value="same">Builds the same lineups</option></select><small>Lineup 1 is always the top projection</small></label>
+          <div class="field"><span>Questionable players</span><label class="switch"><input type="checkbox" id="allowQ" checked><i></i>Include them</label><small>Players tagged out are always left out</small></div>
+        </div></div>
+        <div class="sect"><div class="lbl">Players</div><div class="form two">
+          <div class="field"><span>Must include</span><div class="pick" id="lock" data-ph="Search a player to put in every lineup"></div></div>
+          <div class="field"><span>Exclude</span><div class="pick" id="exclude" data-ph="Search a player to leave out"></div></div>
+          <div class="field wide"><span>Set a projection yourself</span><div class="pick" id="override" data-num="1" data-ph="Search a player, then type your points"></div><small>Use when news changes a role and the model hasn't caught up</small></div>
+        </div></div>
+        <div class="gobar"><button class="btn" id="go">Generate lineups</button><span id="status"></span></div>
         <div class="warn small" id="stale" style="margin-top:8px" hidden>This page has been updated since you opened it, so you are building with an older version. <a href="#" onclick="location.reload(); return false">Reload the page</a>, then upload your file again.</div>
       </div>
     </div>
@@ -249,7 +268,7 @@ $('#file').onchange = async e => {
     note.innerHTML += `<div class="warn" style="margin-top:4px">Left out because the sportsbooks have no lines posted for them while cheaper teammates have lines (lines pulled ${PROJ.ln_at ? new Date(PROJ.ln_at).toLocaleString([], {weekday: 'short', hour: 'numeric', minute: '2-digit'}) : 'at the last refresh'}): <b>${nl.slice(0, 12).map(r => `${r.name} (${r.fd_team || r.team}, ${money(r.salary)})`).join(', ')}</b>${nl.length > 12 ? ` and ${nl.length - 12} more` : ''}. That usually means a player is not expected to play much. Add one under Must include to use him anyway.</div>`;
   }
   $('#status').textContent = !PROJ ? 'Projections file is missing; the next site build will publish it.' : covered.length < games.length ? `${games.length - covered.length} game(s) have no projections (already started or not scheduled this week) and are left out.` : (SINGLE ? '' : 'Click a game to leave it out.');
-  $('#go').disabled = !PROJ || !covered.length;
+  $('#go').disabled = !PROJ || !covered.length; syncMode();
 };
 
 /* A player the sportsbooks post no prop lines for, while cheaper teammates have them, is very likely not playing a real role
@@ -549,7 +568,13 @@ const pageSrc = () => fetch(location.pathname + '?v=' + Date.now(), {cache: 'no-
 pageSrc().then(t => { PAGE_SRC = t; });
 const checkStale = () => pageSrc().then(t => { if (t && PAGE_SRC && t !== PAGE_SRC) $('#stale').hidden = false; });
 setInterval(checkStale, 15 * 60 * 1000);
-$('#mode').addEventListener('change', () => { $('#fpNwrap').hidden = $('#mode').value !== 'first' || !SINGLE; });
+const MODE_HELP = {gpp: 'Built for upside in large-field contests', first: 'Simulates the game and avoids lineups other entries will copy', cash: 'Highest projection, for 50/50s and head-to-heads'};
+function syncMode() { const m = $('#mode').value; $('#fpNwrap').hidden = m !== 'first' || !SINGLE; $('#modeHelp').textContent = MODE_HELP[m]; $('#fade').disabled = m !== 'gpp'; }
+$('#mode').addEventListener('change', syncMode); syncMode();
+$('#file').addEventListener('change', e => { const fl = e.target.files[0]; if (fl) $('#fileName').textContent = fl.name; });
+{ const d = $('#drop'); ['dragenter', 'dragover'].forEach(t => d.addEventListener(t, e => { e.preventDefault(); d.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach(t => d.addEventListener(t, e => { e.preventDefault(); d.classList.remove('over'); }));
+  d.addEventListener('drop', e => { if (e.dataTransfer.files.length) { $('#file').files = e.dataTransfer.files; $('#file').dispatchEvent(new Event('change')); } }); }
 $('#go').onclick = async () => {
   checkStale();
   const btn = $('#go'), status = $('#status'); btn.disabled = true;
