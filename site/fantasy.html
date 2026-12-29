@@ -73,7 +73,7 @@ input[type=number]{width:74px}input[type=checkbox]{accent-color:var(--gold);widt
           <div class="lbl">Games</div><div class="games" id="games"></div></div>
         <div class="sect"><div class="lbl">Contest</div><div class="form">
           <label class="field"><span>Lineups</span><input type="number" id="nLu" min="1" max="150" value="10"><small>Up to 150 per click</small></label>
-          <label class="field"><span>Contest type</span><select id="mode"><option value="gpp">Tournament</option><option value="first">Win first place (NFL single game)</option><option value="cash">Cash game</option></select><small id="modeHelp"></small></label>
+          <label class="field"><span>Contest type</span><select id="mode"><option value="first">Win first place (NFL single game)</option><option value="gpp" selected>Tournament</option><option value="cash">Cash game</option></select><small id="modeHelp"></small></label>
           <label class="field" id="fpNwrap" hidden title="How many entries the contest has. A bigger contest has more copies of every popular lineup, so the tool leans further toward lineups nobody else will have."><span>Contest entries</span><input type="number" id="fpN" min="100" max="500000" step="100" value="20000"><small>Bigger contests have more copied lineups</small></label>
         </div></div>
         <div class="sect"><div class="lbl">Strategy</div><div class="form">
@@ -273,6 +273,7 @@ $('#file').onchange = async e => {
     note.innerHTML += `<div class="warn" style="margin-top:4px">Left out because the sportsbooks have no lines posted for them while cheaper teammates have lines (lines pulled ${PROJ.ln_at ? new Date(PROJ.ln_at).toLocaleString([], {weekday: 'short', hour: 'numeric', minute: '2-digit'}) : 'at the last refresh'}): <b>${nl.slice(0, 12).map(r => `${r.name} (${r.fd_team || r.team}, ${money(r.salary)})`).join(', ')}</b>${nl.length > 12 ? ` and ${nl.length - 12} more` : ''}. That usually means a player is not expected to play much. Add one under Must include to use him anyway.</div>`;
   }
   $('#status').textContent = !PROJ ? 'Projections file is missing; the next site build will publish it.' : covered.length < games.length ? `${games.length - covered.length} game(s) have no projections (already started or not scheduled this week) and are left out.` : (SINGLE ? '' : 'Click a game to leave it out.');
+  if (!MODE_TOUCHED || ($('#mode').value === 'first' && (!SINGLE || NBA))) $('#mode').value = SINGLE && !NBA ? 'first' : 'gpp';
   $('#go').disabled = !PROJ || !covered.length; syncMode();
 };
 
@@ -575,7 +576,8 @@ const checkStale = () => pageSrc().then(t => { if (t && PAGE_SRC && t !== PAGE_S
 setInterval(checkStale, 15 * 60 * 1000);
 const MODE_HELP = {gpp: 'Built for upside in large-field contests', first: 'Simulates the game and avoids lineups other entries will copy', cash: 'Highest projection, for 50/50s and head-to-heads'};
 function syncMode() { const m = $('#mode').value; $('#fpNwrap').hidden = m !== 'first' || !SINGLE; $('#modeHelp').textContent = MODE_HELP[m]; $('#fade').disabled = m !== 'gpp'; }
-$('#mode').addEventListener('change', syncMode); syncMode();
+let MODE_TOUCHED = false;
+$('#mode').addEventListener('change', () => { MODE_TOUCHED = true; syncMode(); }); syncMode();
 $('#file').addEventListener('change', e => { const fl = e.target.files[0]; if (fl) $('#fileName').textContent = fl.name; });
 { const d = $('#drop'); ['dragenter', 'dragover'].forEach(t => d.addEventListener(t, e => { e.preventDefault(); d.classList.add('over'); }));
   ['dragleave', 'drop'].forEach(t => d.addEventListener(t, e => { e.preventDefault(); d.classList.remove('over'); }));
