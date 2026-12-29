@@ -69,7 +69,7 @@ input[type=number]{width:74px}input[type=checkbox]{accent-color:var(--gold);widt
         <div class="muted small" id="fileInfo">On the contest page click Download players list. NFL full-roster and single-game, NBA full-roster. The file stays in your browser.</div></span></label>
       <label class="drop" id="drop2" style="margin-top:10px;padding:10px 16px"><input type="file" id="tmpl" accept=".csv,text/csv"><span class="pill" style="font-size:13px;padding:6px 12px">Add entries file</span>
         <span class="dmain"><div class="dname" id="tmplName" style="font-weight:500">Optional: already reserved your entries?</div>
-        <div class="muted small" id="tmplInfo">On FanDuel go to Upcoming, click CSV edit and download the entries template. Add it here and the download will fill those reserved entries.</div></span></label>
+        <div class="muted small" id="tmplInfo">On FanDuel go to Upcoming, click CSV edit and download the entries template. Add it here and the download will fill those reserved entries. It includes the player list, so this one file is enough.</div></span></label>
       <div class="small" id="injNote" style="margin-top:10px" hidden></div>
       <div id="setup" hidden>
         <div class="sect"><div class="step"><i>2</i>Set up the build</div>
@@ -584,7 +584,10 @@ $('#mode').addEventListener('change', () => { MODE_TOUCHED = true; syncMode(); }
 $('#file').addEventListener('change', e => { const fl = e.target.files[0]; if (fl) $('#fileName').textContent = fl.name; });
 { const d = $('#drop'); ['dragenter', 'dragover'].forEach(t => d.addEventListener(t, e => { e.preventDefault(); d.classList.add('over'); }));
   ['dragleave', 'drop'].forEach(t => d.addEventListener(t, e => { e.preventDefault(); d.classList.remove('over'); }));
-  d.addEventListener('drop', e => { if (e.dataTransfer.files.length) { $('#file').files = e.dataTransfer.files; $('#file').dispatchEvent(new Event('change')); } }); }
+  d.addEventListener('drop', e => { if (e.dataTransfer.files.length) { $('#file').files = e.dataTransfer.files; $('#file').dispatchEvent(new Event('change')); } });
+  const d2 = $('#drop2'); ['dragenter', 'dragover'].forEach(t => d2.addEventListener(t, e => { e.preventDefault(); d2.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach(t => d2.addEventListener(t, e => { e.preventDefault(); d2.classList.remove('over'); }));
+  d2.addEventListener('drop', e => { if (e.dataTransfer.files.length) { $('#tmpl').files = e.dataTransfer.files; $('#tmpl').dispatchEvent(new Event('change')); } }); }
 $('#go').onclick = async () => {
   checkStale();
   const btn = $('#go'), status = $('#status'); btn.disabled = true;
@@ -717,6 +720,11 @@ $('#tmpl').addEventListener('change', async e => { const fl = e.target.files[0];
   ENTRIES = {lead: h.slice(0, n), rows: body, cid: h.indexOf('contest_id')}; $('#tmplName').textContent = fl.name;
   const contests = [...new Set(body.map(r => r[ENTRIES.cid]))].length;
   $('#tmplInfo').textContent = `${body.length} reserved entr${body.length === 1 ? 'y' : 'ies'} in ${contests} contest${contests === 1 ? '' : 's'}. Build that many lineups and the download will fill them.`;
+  const hi = rows.findIndex(r => { const k = r.indexOf('Id'); return k > 0 && r[k + 1] === 'Position'; });
+  if (hi >= 0) { const k = rows[hi].indexOf('Id'), pl = [rows[hi].slice(k), ...rows.slice(hi + 1).filter(r => r[k]).map(r => r.slice(k))], slate = (pl[1] || [''])[0].split('-')[0];
+    if (!ROWS || !ROWS.length || String(ROWS[0].id || '').split('-')[0] !== slate) {   // no player list yet (or one for another slate): use the one inside the entries file
+      $('#fileName').textContent = 'Player list taken from the entries file';
+      await $('#file').onchange({target: {files: [new File([pl.map(r => r.map(csvCell).join(',')).join('\n')], 'from-entries.csv', {type: 'text/csv'})]}}); } }
   if (body.length) $('#nLu').value = Math.min(150, body.length); showEntriesNote(); });
 Promise.all([J('data/fanduel/proj_nfl.json'), J('data/fanduel/proj_nba.json')]).then(([a, b]) => { PROJ_NFL = a; PROJ_NBA = b;
   const t = p => new Date(p.generated).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
