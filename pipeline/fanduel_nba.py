@@ -177,6 +177,11 @@ def publish(assume_out=(), as_of=None, board_file=None, out_file=None):
             else:
                 continue
             new = 1.81 + 0.47 * M + 0.535 * x["m"]
+            # When the raw line score sits 3+ above the model, the books know something it doesn't (a bigger role
+            # tonight): 64 such player-games on 31 nights averaged 33.9 against 30.0 from the blend. Lines + 3.3 missed
+            # by 7.68 there against the blend's 8.33, better in both halves (pipeline/research/fd_market_nba_gap.py).
+            if M - x["m"] >= 3:
+                new = M + 3.3; x["up"] = 1
             x["c"] = round(x["c"] + new - x["m"], 2); x["m"] = round(new, 2); x["mk"] = 1; n_mk += 1
     except Exception as e:
         log(f"fanduel nba publish: prop lines unavailable ({e})")
