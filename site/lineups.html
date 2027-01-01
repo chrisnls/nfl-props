@@ -89,15 +89,15 @@ function show() {
   act.append(el('span', 'note', 'Top'), num, save, copy); strip.append(act); p.append(strip, msg);
   if (d.contests && d.contests.length) {
     p.append(el('h2', null, 'Contests and how many to enter'));
-    const sc0 = el('div', 'scroll'), t0 = el('table'), h0 = el('tr'); ['Contest', 'Entry', 'Field', 'Max per person', 'Prizes', 'Suggested entries', 'Cost'].forEach((h, i) => h0.append(el('th', i ? 'n' : null, h))); const th0 = el('thead'); th0.append(h0); const b0 = el('tbody');
+    const sc0 = el('div', 'scroll'), t0 = el('table'), h0 = el('tr'); ['Contest', 'Entry', 'Field', 'Max per person', 'Prizes', '1st pays', 'Winners entered', 'Suggested entries', 'Cost'].forEach((h, i) => h0.append(el('th', i ? 'n' : null, h))); const th0 = el('thead'); th0.append(h0); const b0 = el('tbody');
     let budget = 100; try { budget = +localStorage.getItem('budget') || 100; } catch (e) {}
     const bw = el('label', 'note', 'Budget per contest $ '); const bi = el('input'); bi.type = 'number'; bi.id = 'budget'; bi.min = 1; bi.value = budget; bw.append(bi); p.append(bw);
     const draw = () => { b0.replaceChildren(); d.contests.forEach(c => { const k = Math.min(c.rec, Math.floor(budget / c.fee)); const r = el('tr'); const td = el('td', 'n');
       if (k >= 1) { const use = el('button', 'act ghost', 'Use ' + k); use.style.padding = '3px 8px'; use.onclick = () => { num.value = k; rows(n()); }; td.append(use); } else td.textContent = 'over budget';
-      r.append(el('td', null, c.name), el('td', 'n', '$' + c.fee.toFixed(2)), el('td', 'n', c.size.toLocaleString()), el('td', 'n', c.maxe), el('td', 'n', '$' + Math.round(c.pool).toLocaleString()), td, el('td', 'n', k >= 1 ? '$' + (k * c.fee).toFixed(2) : '')); b0.append(r); }); };
+      r.append(el('td', null, c.name), el('td', 'n', '$' + c.fee.toFixed(2)), el('td', 'n', c.size.toLocaleString()), el('td', 'n', c.maxe), el('td', 'n', '$' + Math.round(c.pool).toLocaleString()), el('td', 'n', c.first ? (c.first_exact ? '' : '~') + '$' + Math.round(c.first).toLocaleString() : '—'), el('td', 'n', c.maxe <= 1 ? '1' : c.win ? c.win.med + ' · ' + Math.round(c.win.at_max * 100) + '% maxed' : '—'), td, el('td', 'n', k >= 1 ? '$' + (k * c.fee).toFixed(2) : '')); b0.append(r); }); };
     bi.oninput = () => { budget = Math.max(1, +bi.value || 100); try { localStorage.setItem('budget', budget); } catch (e) {} draw(); }; draw();
     t0.append(th0, b0); sc0.append(t0); p.append(sc0);
-    p.append(el('p', 'note', 'Suggested entries counts the lineups that still project close to our best one, capped by the contest limit, by 3% of the field, and by your budget per contest. Take them from the top of the list.'));
+    p.append(el('p', 'note', 'Suggested entries counts the lineups that still project close to our best one, capped by the contest limit, by 3% of the field, and by your budget per contest. Take them from the top of the list. 1st pays: exact when the contest name states it; a ~ marks an estimate from the usual first-place share for that contest type. Winners entered: the typical (median) number of lineups the winner had in past contests with this entry limit and field size, and how often the winner had entered the maximum. Winners split into two camps, a handful of lineups or the maximum, so few sit near the middle. A dash means the field is under 1,000 and I have no history for it.'));
   }
   p.append(el('h2', null, 'Player exposure'));
   const ch = el('div', 'chips'); d.used.slice(0, 40).forEach(u => ch.append(el('span', 'chip' + (u.q ? ' q' : ''), `${u.name} ${Math.round(100 * u.n / d.lineups.length)}%`))); p.append(ch);
