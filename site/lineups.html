@@ -66,6 +66,14 @@ const fmt = iso => new Date(iso).toLocaleString([], {weekday: 'short', month: 's
 const ago = iso => { const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 90 ? m + ' min ago' : m < 2880 ? Math.round(m / 60) + ' hours ago' : Math.round(m / 1440) + ' days ago'; };
 const KIND = {nfl_classic: 'NFL', nfl_single: 'NFL single game', nba_classic: 'NBA', nba_single: 'NBA single game'};
 let cur = 0;
+const csvCell = v => /[",\n]/.test(v) ? '"' + String(v).replace(/"/g, '""') + '"' : v;
+function parseCSV(text) { const rows = []; let row = [], cur = '', q = false;
+  for (let i = 0; i < text.length; i++) { const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
+    else if (c === '"') q = true; else if (c === ',') { row.push(cur); cur = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cur); cur = ''; if (row.some(x => x !== '')) rows.push(row); row = []; }
+    else cur += c; }
+  row.push(cur); if (row.some(x => x !== '')) rows.push(row); return rows; }
 function csv(d, n) { return [d.slots.join(','), ...d.lineups.slice(0, n).map(l => l.ids.join(','))].join('\n') + '\n'; }
 function tabs() {
   const t = $('#tabs'); t.replaceChildren();
@@ -87,6 +95,17 @@ function show() {
   copy.onclick = async () => { try { await navigator.clipboard.writeText(csv(d, n())); msg.textContent = 'Copied ' + n() + ' lineups.'; } catch (e) { msg.textContent = 'Copy was blocked by the browser.'; } };
   num.oninput = () => rows(n());
   act.append(el('span', 'note', 'Top'), num, save, copy); strip.append(act); p.append(strip, msg);
+  const rs = el('div', 'note'); rs.style.margin = '10px 0 0'; const rl = el('label', 'act ghost', 'Fill reserved entries'); rl.style.cursor = 'pointer'; rl.style.marginRight = '10px';
+  const rf = el('input'); rf.type = 'file'; rf.accept = '.csv,text/csv'; rf.id = 'tmpl'; rf.style.display = 'none'; rl.append(rf); const ri = el('span', null, "Already reserved spots? Choose FanDuel's entries template (Upcoming → CSV edit) and the top lineups are written into it."); ri.id = 'tmplInfo';
+  rs.append(rl, ri); p.append(rs);
+  rf.onchange = async () => { const fl = rf.files[0]; if (!fl) return; const R = parseCSV((await fl.text()).replace(/^\ufeff/, '')), h = R[0] || [], k = h.findIndex(x => !['entry_id', 'contest_id', 'contest_name', 'entry_fee'].includes(x)), cid = h.indexOf('contest_id');
+    if (h[0] !== 'entry_id' || k < 2 || cid < 0) { ri.textContent = "That isn't FanDuel's entries template (its first column is entry_id). Download it from Upcoming → CSV edit."; return; }
+    const all = R.slice(1).filter(r => /^\d+$/.test((r[0] || '').trim())).map(r => r.slice(0, k).map(x => (x || '').trim())), E = all.filter(r => String(r[cid]).split('-')[0] === String(d.slate));
+    if (!E.length) { ri.textContent = `None of the ${all.length} entries in that file are for this slate (${d.slate}). Pick the matching slate tab above.`; return; }
+    const seen = {}, out = [[...h.slice(0, k), ...d.slots].join(',')]; let short = 0;
+    E.forEach(r => { const j = seen[r[cid]] = (seen[r[cid]] || 0) + 1; if (j > d.lineups.length) { short++; return; } out.push([...r.map(csvCell), ...d.lineups[j - 1].ids].join(',')); });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([out.join('\n') + '\n'], {type: 'text/csv'})); a.download = `fanduel-edit-entries-${d.slate}.csv`; a.click();
+    const nc = Object.keys(seen).length; ri.textContent = `Saved fanduel-edit-entries-${d.slate}.csv: ${out.length - 1} reserved entries filled across ${nc} contest${nc > 1 ? 's' : ''}, each contest from lineup 1 down.` + (short ? ` ${short} entries were left out because there are only ${d.lineups.length} lineups.` : '') + ' Upload it under Upcoming → CSV edit.'; rf.value = ''; };
   if (d.contests && d.contests.length) {
     p.append(el('h2', null, 'Contests and how many to enter'));
     const sc0 = el('div', 'scroll'), t0 = el('table'), h0 = el('tr'); ['Contest', 'Entry', 'Field', 'Max per person', 'Prizes', '1st pays', 'Winners entered', 'Suggested entries', 'Cost'].forEach((h, i) => h0.append(el('th', i ? 'n' : null, h))); const th0 = el('thead'); th0.append(h0); const b0 = el('tbody');
