@@ -95,9 +95,9 @@ function show() {
   copy.onclick = async () => { try { await navigator.clipboard.writeText(csv(d, n())); msg.textContent = 'Copied ' + n() + ' lineups.'; } catch (e) { msg.textContent = 'Copy was blocked by the browser.'; } };
   num.oninput = () => rows(n());
   act.append(el('span', 'note', 'Top'), num, save, copy); strip.append(act); p.append(strip, msg);
-  const rs = el('div', 'note'); rs.style.margin = '10px 0 0'; const rl = el('label', 'act ghost', 'Fill reserved entries'); rl.style.cursor = 'pointer'; rl.style.marginRight = '10px';
-  const rf = el('input'); rf.type = 'file'; rf.accept = '.csv,text/csv'; rf.id = 'tmpl'; rf.style.display = 'none'; rl.append(rf); const ri = el('span', null, "Already reserved spots? Choose FanDuel's entries template (Upcoming → CSV edit) and the top lineups are written into it."); ri.id = 'tmplInfo';
-  rs.append(rl, ri); p.append(rs);
+  const rs = el('div', 'note'); rs.style.margin = '10px 0 0'; const rl = el('button', 'act', 'Fill reserved entries'); rl.type = 'button'; rl.style.marginRight = '12px'; rl.onclick = () => rf.click();
+  const rf = el('input'); rf.type = 'file'; rf.accept = '.csv,text/csv'; rf.id = 'tmpl'; rf.style.display = 'none'; const ri = el('span', null, "Already reserved spots? Choose FanDuel's entries template (Upcoming → CSV edit) and the top lineups are written into it."); ri.id = 'tmplInfo';
+  rs.style.display = 'flex'; rs.style.alignItems = 'center'; rs.style.flexWrap = 'wrap'; rs.style.gap = '8px'; rs.append(rl, rf, ri); p.append(rs);
   rf.onchange = async () => { const fl = rf.files[0]; if (!fl) return; const R = parseCSV((await fl.text()).replace(/^\ufeff/, '')), h = R[0] || [], k = h.findIndex(x => !['entry_id', 'contest_id', 'contest_name', 'entry_fee'].includes(x)), cid = h.indexOf('contest_id');
     if (h[0] !== 'entry_id' || k < 2 || cid < 0) { ri.textContent = "That isn't FanDuel's entries template (its first column is entry_id). Download it from Upcoming → CSV edit."; return; }
     const all = R.slice(1).filter(r => /^\d+$/.test((r[0] || '').trim())).map(r => r.slice(0, k).map(x => (x || '').trim())), E = all.filter(r => String(r[cid]).split('-')[0] === String(d.slate));
