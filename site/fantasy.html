@@ -345,6 +345,7 @@ function optNBA(pool, score, prev, banned, o = {}){
   pool.forEach((p, i) => { const v = {[i]: -1}; flows.forEach((x, k) => { if (x.i === i) v[n + k] = 1; }); add(v, 0, 0); });   // a chosen player fills exactly one slot
   for (const t of new Set(pool.map(p => p.team))) add(vec(p => p.team === t ? 1 : 0), -Infinity, 4);
   if (o.own && o.ownCap != null) add(vec((p, i) => o.own[i]), -Infinity, o.ownCap);
+  if (o.own && o.maxLow != null) add(vec((p, i) => o.own[i] < 0.05 ? 1 : 0), -Infinity, o.maxLow);
   for (const lu of prev) add(vec((p, i) => lu.includes(i) ? 1 : 0), -Infinity, 6);
   for (const m of (o.must || [])) add({[m]: 1}, 1, 1);
   const sol = solveLP([...score, ...flows.map(() => 0)], cons, n + flows.length, [...pool.map((p, i) => banned.has(i) ? 0 : 1), ...flows.map(() => 1)], n);
@@ -405,6 +406,7 @@ function optClassic(pool, score, prev, banned, o = {}){
   for (const [ps, a, b] of [['QB', 1, 1], ['RB', 2, 3], ['WR', 3, 4], ['TE', 1, o.teFlex ? 2 : 1], ['DEF', 1, 1]]) add(vec(p => p.pos === ps ? 1 : 0), a, b);
   add(vec(() => 1), 9, 9);
   if (o.own && o.ownCap != null) add(vec((p, i) => o.own[i]), -Infinity, o.ownCap);
+  if (o.own && o.maxLow != null) add(vec((p, i) => o.own[i] < 0.05 ? 1 : 0), -Infinity, o.maxLow);
   for (const t of new Set(pool.map(p => p.team))) {
     add(vec(p => p.team === t ? 1 : 0), -Infinity, 4);
     if (pool.some(p => p.team === t && p.pos === 'QB')) {
@@ -606,7 +608,7 @@ $('#go').onclick = async () => {
     CEIL_W = NBA ? 0.25 : 0.5;   // NBA: on the 12/20 slate (contest 138263) weight 0.5 / 0.25 / 0 finished 60th / 67th / 70th percentile
     const fresh = $('#mix').value === 'fresh', R = rng(7), RL = rng(fresh ? (Date.now() ^ (Math.random() * 2 ** 31)) : 7), mean = pool.map(p => p.proj), ceil = pool.map(p => p.ceil), first = opts.mode === 'first', gpp = opts.mode !== 'cash';
     // ownership: simulate the field
-    let own = null, ownMvp = null, fieldAvg = null;
+    let own = null, ownMvp = null, fieldAvg = null, ownX = false;   /* ownX: ownership came from the first-place page's data for this slate */
     if (gpp) {
       const pub = pool.map(p => (((p.played >= 4 && !p.mk) ? 0.5 * p.fppg + 0.5 * p.proj : p.proj)) * (!NBA && !SINGLE && p.pos !== 'DEF' ? 1 + 0.15 * (p.implied - 22) / 10 : 1));
       own = Array(n).fill(0); ownMvp = Array(n).fill(0); let sims = 0;
@@ -619,6 +621,8 @@ $('#go').onclick = async () => {
       }
       own = own.map(x => x / Math.max(sims, 1)); ownMvp = ownMvp.map(x => x / Math.max(sims, 1));
       fieldAvg = own.reduce((a, o) => a + o * o, 0);
+      if (!SINGLE) { try { const fp = await (await fetch('data/fanduel/first_place.json?v=' + Date.now())).json(), sid = String(pool[0].id).split('-')[0], sl = fp.slates.find(x => String(x.slate) === sid && x.own_all);
+        if (sl) { let hit = 0; own = own.map((o, i) => { const v = sl.own_all[pool[i].id]; if (v == null) return o; hit++; return v / 100; }); if (hit >= 0.6 * n) { ownX = true; fieldAvg = own.reduce((a, o) => a + o * o, 0); } } } catch (e) {} }
       pool.forEach((p, i) => { p.own = 100 * own[i]; p.own_mvp = 100 * ownMvp[i]; });
     }
     const lineups = [], prev = [], counts = Array(n).fill(0), mvpCounts = Array(n).fill(0);
@@ -657,8 +661,11 @@ $('#go').onclick = async () => {
       const banned = new Set(opts.n > 1 ? pool.map((p, i) => (counts[i] >= cap(p.pos) && !must.includes(i)) ? i : -1).filter(i => i >= 0) : []);
       let idx, mvp = null, slotPos = null;
       if (NBA) {
-        const score = pool.map((p, i) => gpp ? ((1 - CEIL_W) * mean[i] + CEIL_W * ceil[i]) * (1 - OWN_PENALTY * own[i]) * noise[i] : mean[i] * noise[i]);
-        const r = optNBA(pool, score, prev, banned, {must, own: gpp ? own : null, ownCap: gpp && !must.length && OWN_CAP_FRAC ? OWN_CAP_FRAC * fieldAvg : null});
+        /* Tested recipe (67 past main slates, private replay): of every 4 lineups, 2 lean toward popular players, 1 leans a little and allows one rarely-owned player, 1 is built on ceilings.
+           Used only with the first-place page's ownership for this slate and the default Popular players setting; our own NBA ownership guesses are too rough to lean on. */
+        const rx = gpp && ownX && !OWN_PENALTY, m4 = k % 4, cw = rx ? (m4 === 3 ? 0.5 : 0) : CEIL_W, tilt = rx ? (m4 < 2 ? 0.9 : m4 === 2 ? 0.4 : 0) : 0;
+        const score = pool.map((p, i) => gpp ? ((1 - cw) * mean[i] + cw * ceil[i]) * (1 - OWN_PENALTY * own[i]) * (1 + tilt * own[i]) * noise[i] : mean[i] * noise[i]);
+        const r = optNBA(pool, score, prev, banned, {must, own: gpp ? own : null, ownCap: gpp && !must.length && OWN_CAP_FRAC ? OWN_CAP_FRAC * fieldAvg : null, maxLow: rx && m4 === 2 && !must.length ? 1 : null});
         if (!r) break;
         r.sort((a, b) => NBA_ORDER.indexOf(a.ps) - NBA_ORDER.indexOf(b.ps) || pool[b.i].salary - pool[a.i].salary);
         idx = r.map(x => x.i); slotPos = r.map(x => x.ps);
@@ -681,8 +688,11 @@ $('#go').onclick = async () => {
         if (!r) break;
         mvp = r.mvp; idx = [r.mvp, ...r.flex.sort((a, b) => pool[b].salary - pool[a].salary)]; mvpCounts[mvp]++;
       } else {
-        const score = pool.map((p, i) => gpp ? ((1 - CEIL_W) * mean[i] + CEIL_W * ceil[i]) * (1 - OWN_PENALTY * own[i]) * noise[i] : mean[i] * noise[i]);
-        const r = optClassic(pool, score, prev, banned, gpp ? {stack: k % 2 ? 2 : 1, bringBack: k % 3 === 2, own, ownCap: must.length || !OWN_CAP_FRAC ? null : OWN_CAP_FRAC * fieldAvg, must} : {stack: 0, teFlex: true, must});
+        /* Tested recipe (167 past slates, private replay): of every 4 lineups, 2 are QB + two of his receivers + one opponent, built on ceilings;
+           1 is QB + two receivers on projections; 1 is QB + one receiver with at most one rarely-owned player. */
+        const m4 = k % 4, cw = gpp ? (m4 < 2 ? 0.5 : 0) : 0;
+        const score = pool.map((p, i) => gpp ? ((1 - cw) * mean[i] + cw * ceil[i]) * (1 - OWN_PENALTY * own[i]) * noise[i] : mean[i] * noise[i]);
+        const r = optClassic(pool, score, prev, banned, gpp ? {stack: m4 < 3 ? 2 : 1, bringBack: m4 < 2, maxLow: m4 === 3 && !must.length ? 1 : null, own, ownCap: must.length || !OWN_CAP_FRAC ? null : OWN_CAP_FRAC * fieldAvg, must} : {stack: 0, teFlex: true, must});
         if (!r) break;
         idx = arrangeClassic(r);
       }
