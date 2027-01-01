@@ -68,6 +68,73 @@ def absences(p: pd.DataFrame) -> pd.DataFrame:
     return p
 
 
+def depth(p: pd.DataFrame) -> pd.DataFrame:
+    """Who is available tonight and where each player sits among them: minutes of the top 8 available players, the
+    player's rank (overall and at his position), his share of a 240-minute game, what the missing players took with
+    them (same-position minutes, shots, assists, rebounds, starts), how he did in earlier games those same teammates
+    missed, and how lopsided the game looks. Walk-forward on 16,992 rotation player-games (four periods, Jan 2026 to
+    Dec 2026) this cut the miss from 7.84 to 7.77 and was better in every period; nearly all of it from the
+    availability ranks. With prop lines blended in the gain disappears (7.87 either way), so this helps players the
+    books have no lines for. For scale: knowing tonight's minutes exactly would give 6.03."""
+    attrs = dict(p.attrs)
+    p = p.sort_values(["team", "season", "date", "game_id"]).reset_index(drop=True)
+    n = len(p); Z = lambda: np.zeros(n)
+    top8, rank, rankg, normmin, mgrp, mfga, mast, mreb, mstart, nout = Z(), Z(), Z(), Z(), Z(), Z(), Z(), Z(), Z(), Z()
+    wo_min, wo_fd, wo_n, w_min, w_fd = np.full(n, np.nan), np.full(n, np.nan), Z(), np.full(n, np.nan), np.full(n, np.nan)
+    em = p.e10_minutes.fillna(p.e3_minutes).fillna(0).values
+    for (team, season), tg in p.groupby(["team", "season"], sort=False):
+        gids = list(dict.fromkeys(tg.game_id)); G = len(gids); gi = {g: i for i, g in enumerate(gids)}
+        ids = list(dict.fromkeys(tg.athlete_id)); ai = {a: i for i, a in enumerate(ids)}
+        played = np.zeros((len(ids), G), bool); mins = np.zeros((len(ids), G)); fds = np.zeros((len(ids), G))
+        st = {}
+        for gid, rows in tg.groupby("game_id", sort=False):
+            k = gi[gid]; playing = set(rows.athlete_id)
+            out = {a: v for a, v in st.items() if k - v[0] <= 3 and v[1] >= 10 and a not in playing}
+            e = em[rows.index]; order = np.argsort(-e); t8 = e[order][:8].sum()
+            grp = rows.grp.values
+            for j, (i, a) in enumerate(zip(rows.index, rows.athlete_id)):
+                top8[i] = t8; rank[i] = int((e > e[j]).sum()); rankg[i] = int(((e > e[j]) & (grp == grp[j])).sum())
+                normmin[i] = e[j] * 240 / max(e[order][:9].sum(), 120)
+                mgrp[i] = sum(v[1] for v in out.values() if v[5] == grp[j]); nout[i] = len(out)
+                mfga[i] = sum(v[2] for v in out.values()); mast[i] = sum(v[3] for v in out.values()); mreb[i] = sum(v[4] for v in out.values()); mstart[i] = sum(v[6] for v in out.values())
+                if out and k >= 3:
+                    r = ai[a]; pa = played[r, :k]
+                    if pa.sum() >= 3:
+                        dm = dfd = wsum = 0.0; cnt = 0
+                        for o, v in out.items():
+                            po = played[ai[o], :k]; wo = pa & ~po; wi = pa & po
+                            if wo.sum() >= 1 and wi.sum() >= 2:
+                                w = v[1] * min(wo.sum(), 5) / 5
+                                dm += w * (mins[r, :k][wo].mean() - mins[r, :k][wi].mean()); dfd += w * (fds[r, :k][wo].mean() - fds[r, :k][wi].mean()); wsum += w; cnt += int(wo.sum())
+                        if wsum > 0:
+                            wo_min[i], wo_fd[i], wo_n[i] = dm / wsum, dfd / wsum, cnt
+            for a, m_, f_, e3m, e3fga, e3ast, e3reb, g_, e3st, fut in zip(rows.athlete_id, rows.minutes, rows.fd, rows.e3_minutes, rows.e3_fga, rows.e3_assists, rows.e3_rebounds, rows.grp, rows.e3_starter, rows.future):
+                if not fut:
+                    r = ai[a]; played[r, k] = True; mins[r, k] = m_; fds[r, k] = f_
+                    st[a] = [k, m_ if e3m != e3m else e3m, 0 if e3fga != e3fga else e3fga, 0 if e3ast != e3ast else e3ast, 0 if e3reb != e3reb else e3reb, g_, 0 if e3st != e3st else e3st]
+    for nm, v in dict(top8_min=top8, min_rank=rank, min_rank_grp=rankg, norm_min=normmin, miss_min_grp=mgrp, miss_fga=mfga, miss_ast=mast, miss_reb=mreb, miss_start=mstart, n_out=nout, wo_min=wo_min, wo_fd=wo_fd, wo_n=wo_n).items():
+        p[nm] = v
+    # team strength / blowout risk
+    tg = p[~p.future].groupby(["game_id", "team", "opp", "season", "date"], as_index=False).points.sum().rename(columns={"points": "pf"})
+    tg = tg.merge(tg[["game_id", "team", "pf"]].rename(columns={"team": "opp", "pf": "pa"}), on=["game_id", "opp"], how="left")
+    tg["margin"] = tg.pf - tg.pa; tg = tg.sort_values(["team", "date"])
+    tg["team_margin"] = tg.groupby(["team", "season"]).margin.transform(lambda s: s.shift().ewm(halflife=10, min_periods=1).mean())
+    last = tg.groupby(["team", "season"]).apply(lambda d: d.margin.ewm(halflife=10, min_periods=1).mean().iloc[-1]).rename("cur").reset_index()
+    p = p.merge(tg[["game_id", "team", "team_margin"]], on=["game_id", "team"], how="left")
+    p = p.merge(tg[["game_id", "team", "team_margin"]].rename(columns={"team": "opp", "team_margin": "opp_margin"}), on=["game_id", "opp"], how="left")
+    if p.future.any():
+        cur = last[last.season == p.season.max()].set_index("team").cur
+        f = p.future; p.loc[f, "team_margin"] = p.loc[f, "team"].map(cur); p.loc[f, "opp_margin"] = p.loc[f, "opp"].map(cur)
+    p["exp_margin"] = p.team_margin - p.opp_margin + np.where(p.home == 1, 2.5, -2.5); p["abs_margin"] = p.exp_margin.abs()
+    p["b2b"] = (p.rest <= 1).astype(int)
+    p.attrs.update(attrs)
+    return p
+
+
+DEPTH_COLS = ["top8_min", "min_rank", "min_rank_grp", "norm_min", "miss_min_grp", "miss_fga", "miss_ast", "miss_reb", "miss_start", "n_out",
+              "wo_min", "wo_fd", "wo_n", "team_margin", "opp_margin", "exp_margin", "abs_margin", "b2b"]
+
+
 def table(raw, future=None, with_absences=True):
     p = v2_nba.features(raw, future)
     if with_absences:
@@ -80,6 +147,9 @@ def table(raw, future=None, with_absences=True):
     p["szn_fd"] = p.groupby(["athlete_id", "season"]).fd.transform(lambda v: v.shift().expanding().mean())
     p["max10_fd"] = g.fd.transform(lambda v: v.shift().rolling(10, min_periods=3).max())
     cols = list(dict.fromkeys(v2_nba.feature_cols(p) + ["e3_fd", "e10_fd", "szn_fd", "max10_fd"] + (["miss_min", "miss_pts", "back_min"] if with_absences else [])))
+    if with_absences:
+        p = depth(p).sort_values(["athlete_id", "date"]).reset_index(drop=True)
+        cols += DEPTH_COLS
     return p, cols
 
 
@@ -146,6 +216,8 @@ def publish(assume_out=(), as_of=None, board_file=None, out_file=None):
         m, c = fit(tr, cols)
         base = te.copy()
         base[["miss_min", "miss_pts", "back_min"]] = 0.0            # same players as if everyone were available
+        base[["miss_min_grp", "miss_fga", "miss_ast", "miss_reb", "miss_start", "n_out", "wo_n"]] = 0.0
+        base[["wo_min", "wo_fd"]] = np.nan
         mu, ce, mu0 = m.predict(te[cols]), c.predict(te[cols]), m.predict(base[cols])
         for aid, a, b, a0, mins, mmiss in zip(te.athlete_id, mu, ce, mu0, te.e3_minutes, te.miss_min):
             r = last.loc[aid]
