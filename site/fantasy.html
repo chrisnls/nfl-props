@@ -173,6 +173,7 @@ const FADE = {none: [0, null, 0], mild: [0.10, null, 0.15], strong: [0.35, 0.75,
 let OWN_PENALTY = 0.10, OWN_CAP_FRAC = null, MVP_OWN_PENALTY = 0.15;
 let CEIL_W = 0.5;   // tournament score = (1 - CEIL_W) x projection + CEIL_W x ceiling
 const CLASSIC_SLOTS = ['QB', 'RB', 'RB', 'WR', 'WR', 'WR', 'TE', 'FLEX', 'DEF'], SINGLE_SLOTS = ['MVP - 1.5X Points', 'AnyFLEX', 'AnyFLEX', 'AnyFLEX', 'AnyFLEX', 'AnyFLEX'];
+const BENCH_FPPG = 1.5; let BENCHED = [];
 let NOLINES = new Map(), PROJ = null, PROJ_NFL = null, PROJ_NBA = null, ROWS = null, HEADER = null, SINGLE = false, NBA = false, HIGHS = null, LAST = null;
 const NBA_FIX = {PHO: 'PHX', UTA: 'UTAH', WAS: 'WSH', GSW: 'GS', NOP: 'NO', NYK: 'NY', SAS: 'SA', BRK: 'BKN', CHO: 'CHA'};
 // FanDuel NBA full roster: PG, SG, SF, PF, C, G/F (any guard or forward), F/C (any forward or center), and two UTIL (anyone)
@@ -355,7 +356,7 @@ function buildPool(opts){
   const byKey = {}; for (const p of PROJ.players) (byKey[p.n + '|' + p.pos] = byKey[p.n + '|' + p.pos] || []).push(p);
   const curK = {}; for (const k of PROJ.kickers || []) if (k.cur) (curK[k.team] = curK[k.team] || new Set()).add(k.n);
   const excl = new Set(opts.exclude.map(norm)), lk = new Set(opts.lock.map(norm));
-  let pool = [];
+  let pool = []; BENCHED = [];
   for (const r of ROWS) {
     if (!games.has(r.game) || OUT_TAGS.has(r.inj) || (r.inj === 'Q' && !opts.allowQ && !lk.has(norm(r.name))) || excl.has(norm(r.name)) || noLines(r, opts)) continue;
     const T = PROJ.teams[r.team]; if (!T || T.opp !== r.opp) continue;
@@ -370,6 +371,7 @@ function buildPool(opts){
     const must = lk.has(norm(r.name));
     if (must && m <= 0 && r.fppg > 0) { m = r.fppg; c = m * 1.6; }   // must-include with no projection: season average
     if (m <= 0 || (SINGLE && m < 0.5)) continue;
+    if (SINGLE && !must && ov == null && ['QB', 'RB', 'WR', 'TE'].includes(r.pos) && r.fppg < BENCH_FPPG && !(hit && hit.mk)) { BENCHED.push(r); continue; }   /* barely plays: no yardage lines and a season average under 1.5 */
     pool.push({...r, proj: m, ceil: c, implied: T.implied, kick: T.kick, ov: ov != null, must, mk: ov == null && !!(hit && hit.mk)});
   }
   const best = {};
@@ -693,7 +695,7 @@ $('#go').onclick = async () => {
     LAST = {D, slots: NBA ? NBA_SLOTS : SINGLE ? SINGLE_SLOTS : CLASSIC_SLOTS};
     renderSlate($('#built'), D, null, {onDownload: downloadCSV}); showEntriesNote();
     const lp = l => l.players.reduce((a, p) => a + p.proj, 0), drop = lineups.length >= 20 && !first ? Math.round(100 * (1 - lp(lineups[lineups.length - 1]) / lp(lineups[0]))) : 0;
-    status.textContent = `${lineups.length} lineup${lineups.length > 1 ? 's' : ''} built${lineups.length < opts.n ? ` (asked for ${opts.n}; no more fit the variety limits)` : ''}.${drop >= 3 ? ` The last lineup projects ${drop}% below the first.` : ''}${fpNote}${missing.length ? ` Not found or not available: ${missing.join(', ')}.` : ''} Projections updated ${new Date(PROJ.generated).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'})}.`;
+    status.textContent = `${lineups.length} lineup${lineups.length > 1 ? 's' : ''} built${lineups.length < opts.n ? ` (asked for ${opts.n}; no more fit the variety limits)` : ''}.${drop >= 3 ? ` The last lineup projects ${drop}% below the first.` : ''}${fpNote}${SINGLE && !NBA && BENCHED.length ? ` Left out ${BENCHED.length} player${BENCHED.length > 1 ? 's' : ''} who barely play${BENCHED.length > 1 ? '' : 's'} (season average under ${BENCH_FPPG} points, no yardage lines); use Must include to force one in.` : ''}${missing.length ? ` Not found or not available: ${missing.join(', ')}.` : ''} Projections updated ${new Date(PROJ.generated).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'})}.`;
     $('#built').scrollIntoView({behavior: 'smooth'});
   } catch (err) { status.textContent = 'Something went wrong: ' + err.message; }
   finally { btn.disabled = false; }
