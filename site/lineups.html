@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prop Edge · First-place lineups</title>
+
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* layout: slate tabs on top, one slate at a time: status strip, exposure chips, ranked lineup table */
+:root{--bg:#f3f4f1;--panel:#ffffff;--ink:#16201b;--muted:#5f6b64;--line:#d9ddd6;--accent:#0b6b4a;--warn:#a05a00;--bad:#a3282a;--chip:#e8ece6;
+  --display:"Barlow Condensed","Arial Narrow",sans-serif;--body:"IBM Plex Sans",system-ui,sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#101512;--panel:#18201c;--ink:#e6ece8;--muted:#98a59e;--line:#2b3630;--accent:#4fd39c;--warn:#f0b35a;--bad:#f08080;--chip:#222c27}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#101512;--panel:#18201c;--ink:#e6ece8;--muted:#98a59e;--line:#2b3630;--accent:#4fd39c;--warn:#f0b35a;--bad:#f08080;--chip:#222c27}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 var(--body)}
+main{max-width:1180px;margin:0 auto;padding:20px 16px 48px;display:flex;flex-direction:column;gap:16px}
+h1{font:700 34px/1 var(--display);letter-spacing:.01em;margin:0;text-transform:uppercase}
+.sub{color:var(--muted);margin:4px 0 0}
+.tabs{display:flex;flex-wrap:wrap;gap:8px}
+.tab{font:inherit;text-align:left;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:8px 12px;cursor:pointer;display:flex;flex-direction:column;gap:2px;min-width:150px}
+.tab b{font:700 18px/1.1 var(--display);text-transform:uppercase}
+.tab small{color:var(--muted)}
+.tab[aria-selected="true"]{border-color:var(--accent);box-shadow:inset 0 -3px 0 var(--accent)}
+.tab:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px;display:flex;flex-direction:column;gap:14px}
+.strip{display:flex;flex-wrap:wrap;gap:10px 24px;align-items:flex-end}
+.stat{display:flex;flex-direction:column}
+.stat span{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.05em}
+.stat b{font:700 22px/1.15 var(--display);font-variant-numeric:tabular-nums}
+.pill{display:inline-block;border-radius:99px;padding:2px 10px;font-size:12px;font-weight:600;border:1px solid currentColor}
+.ok{color:var(--accent)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+.actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-left:auto}
+button.act{font:600 14px var(--body);background:var(--accent);color:var(--panel);border:0;border-radius:6px;padding:9px 14px;cursor:pointer}
+button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+input[type=number]{font:inherit;width:74px;padding:7px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
+h2{font:700 18px/1 var(--display);text-transform:uppercase;letter-spacing:.04em;margin:0;color:var(--muted)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{background:var(--chip);border-radius:4px;padding:3px 8px;font-size:13px;font-variant-numeric:tabular-nums}
+.chip.q{box-shadow:inset 3px 0 0 var(--warn)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+td small{color:var(--muted)}
+td.n,th.n{text-align:right}
+tr.cut td{border-bottom:2px solid var(--accent)}
+.note{color:var(--muted);font-size:13px;max-width:70ch}
+#msg{font-size:13px;color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>First-place lineups</h1>
+    <p class="sub"><a href="fantasy.html" style="color:var(--accent)">← Lineup builder</a> · <a href="./" style="color:var(--accent)">Props board</a> · <span id="made"></span></p>
+  </header>
+  <div class="tabs" id="tabs" role="tablist"></div>
+  <section class="panel" id="panel"></section>
+  <p class="note">Lineups are ranked: the first one is the pick the simulation liked most, so if you enter fewer than the full set, take them from the top. A stripe on a player means he is tagged questionable. Each slate is rebuilt shortly before it locks; check the "built" time before you upload.</p>
+</main>
+<script>
+let DATA = null;
+const $ = s => document.querySelector(s), el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
+const fmt = iso => new Date(iso).toLocaleString([], {weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
+const ago = iso => { const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 90 ? m + ' min ago' : m < 2880 ? Math.round(m / 60) + ' hours ago' : Math.round(m / 1440) + ' days ago'; };
+const KIND = {nfl_classic: 'NFL', nfl_single: 'NFL single game', nba_classic: 'NBA', nba_single: 'NBA single game'};
+let cur = 0;
+function csv(d, n) { return [d.slots.join(','), ...d.lineups.slice(0, n).map(l => l.ids.join(','))].join('\n') + '\n'; }
+function tabs() {
+  const t = $('#tabs'); t.replaceChildren();
+  DATA.slates.forEach((d, i) => { const b = el('button', 'tab'); b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', i === cur); b.id = 'tab' + i;
+    b.append(el('b', null, d.name), el('small', null, KIND[d.kind] + ' · locks ' + fmt(d.lock))); b.onclick = () => { cur = i; tabs(); show(); }; t.append(b); });
+}
+function show() {
+  const p = $('#panel'); p.replaceChildren(); const d = DATA.slates[cur];
+  if (!d) { p.append(el('p', null, 'No upcoming slates are built yet.')); return; }
+  const toLock = (new Date(d.lock) - Date.now()) / 3600000, age = (Date.now() - new Date(d.built)) / 3600000;
+  const fresh = toLock < 0 ? ['bad', 'Locked'] : (new Date(d.lock) - new Date(d.built)) / 3600000 < 3 ? ['ok', 'Final build'] : ['warn', 'Early build, will be rebuilt before lock'];
+  const strip = el('div', 'strip'); const st = (k, v) => { const s = el('div', 'stat'); s.append(el('span', null, k), el('b', null, v)); strip.append(s); };
+  st('Slate', d.slate + ' · ' + d.games + (d.games === 1 ? ' game' : ' games')); st('Locks', fmt(d.lock)); st('Built', ago(d.built)); st('Lineups', d.lineups.length);
+  const pill = el('span', 'pill ' + fresh[0], fresh[1]); strip.append(pill);
+  const act = el('div', 'actions'); const num = el('input'); num.type = 'number'; num.id = 'count'; num.min = 1; num.max = d.lineups.length; num.value = d.lineups.length; num.setAttribute('aria-label', 'How many lineups to export');
+  const save = el('button', 'act', 'Save FanDuel upload file'), copy = el('button', 'act ghost', 'Copy as CSV'), msg = el('span', null, ''); msg.id = 'msg';
+  const n = () => Math.max(1, Math.min(d.lineups.length, +num.value || d.lineups.length));
+  save.onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv(d, n())], {type: 'text/csv'})); a.download = `fanduel-${d.slate}-${n()}.csv`; a.click(); msg.textContent = 'Saved ' + n() + ' lineups.'; };
+  copy.onclick = async () => { try { await navigator.clipboard.writeText(csv(d, n())); msg.textContent = 'Copied ' + n() + ' lineups.'; } catch (e) { msg.textContent = 'Copy was blocked by the browser.'; } };
+  num.oninput = () => rows(n());
+  act.append(el('span', 'note', 'Top'), num, save, copy); strip.append(act); p.append(strip, msg);
+  if (d.contests && d.contests.length) {
+    p.append(el('h2', null, 'Contests and how many to enter'));
+    const sc0 = el('div', 'scroll'), t0 = el('table'), h0 = el('tr'); ['Contest', 'Entry', 'Field', 'Max per person', 'Prizes', 'Suggested entries', 'Cost'].forEach((h, i) => h0.append(el('th', i ? 'n' : null, h))); const th0 = el('thead'); th0.append(h0); const b0 = el('tbody');
+    let budget = 100; try { budget = +localStorage.getItem('budget') || 100; } catch (e) {}
+    const bw = el('label', 'note', 'Budget per contest $ '); const bi = el('input'); bi.type = 'number'; bi.id = 'budget'; bi.min = 1; bi.value = budget; bw.append(bi); p.append(bw);
+    const draw = () => { b0.replaceChildren(); d.contests.forEach(c => { const k = Math.min(c.rec, Math.floor(budget / c.fee)); const r = el('tr'); const td = el('td', 'n');
+      if (k >= 1) { const use = el('button', 'act ghost', 'Use ' + k); use.style.padding = '3px 8px'; use.onclick = () => { num.value = k; rows(n()); }; td.append(use); } else td.textContent = 'over budget';
+      r.append(el('td', null, c.name), el('td', 'n', '$' + c.fee.toFixed(2)), el('td', 'n', c.size.toLocaleString()), el('td', 'n', c.maxe), el('td', 'n', '$' + Math.round(c.pool).toLocaleString()), td, el('td', 'n', k >= 1 ? '$' + (k * c.fee).toFixed(2) : '')); b0.append(r); }); };
+    bi.oninput = () => { budget = Math.max(1, +bi.value || 100); try { localStorage.setItem('budget', budget); } catch (e) {} draw(); }; draw();
+    t0.append(th0, b0); sc0.append(t0); p.append(sc0);
+    p.append(el('p', 'note', 'Suggested entries counts the lineups that still project close to our best one, capped by the contest limit, by 3% of the field, and by your budget per contest. Take them from the top of the list.'));
+  }
+  p.append(el('h2', null, 'Player exposure'));
+  const ch = el('div', 'chips'); d.used.slice(0, 40).forEach(u => ch.append(el('span', 'chip' + (u.q ? ' q' : ''), `${u.name} ${Math.round(100 * u.n / d.lineups.length)}%`))); p.append(ch);
+  p.append(el('h2', null, 'Lineups'));
+  const sc = el('div', 'scroll'), tb = el('table'), hr = el('tr'); ['#', ...d.slots.map(s => s.replace(' - 1.5X Points', '').replace('AnyFLEX', 'FLEX')), 'Salary', 'Proj', 'Own'].forEach((h, i) => hr.append(el('th', i > d.slots.length ? 'n' : null, h)));
+  const th = el('thead'); th.append(hr); const body = el('tbody'); body.id = 'rows'; tb.append(th, body); sc.append(tb); p.append(sc); rows(n());
+  p.append(el('h2', null, 'Top projections going in'));
+  const sc2 = el('div', 'scroll'), t2 = el('table'), h2 = el('tr'); ['Player', 'Pos', 'Team', 'Salary', 'Proj', 'Ceiling', 'Est. own'].forEach((h, i) => h2.append(el('th', i > 2 ? 'n' : null, h))); const th2 = el('thead'); th2.append(h2); const b2 = el('tbody');
+  d.pool.slice(0, 25).forEach(x => { const r = el('tr'); r.append(el('td', null, x.name + (x.q ? ' (Q)' : '')), el('td', null, x.pos), el('td', null, x.team), el('td', 'n', '$' + x.salary.toLocaleString()), el('td', 'n', x.proj.toFixed(1)), el('td', 'n', x.ceil.toFixed(1)), el('td', 'n', x.own.toFixed(0) + '%')); b2.append(r); });
+  t2.append(th2, b2); sc2.append(t2); p.append(sc2);
+}
+function rows(cut) {
+  const d = DATA.slates[cur], b = $('#rows'); b.replaceChildren();
+  d.lineups.forEach((l, i) => { const r = el('tr', i === cut - 1 && cut < d.lineups.length ? 'cut' : null); r.append(el('td', null, i + 1));
+    l.players.forEach((nm, k) => { const c = el('td', null, nm + ' '); c.append(el('small', null, l.team[k] || '')); r.append(c); });
+    r.append(el('td', 'n', '$' + l.salary.toLocaleString()), el('td', 'n', l.proj.toFixed(1)), el('td', 'n', l.own + '%')); b.append(r); });
+}
+fetch('data/fanduel/first_place.json?v=' + Date.now()).then(r => r.json()).then(j => { DATA = j;
+  const firstOpen = DATA.slates.findIndex(d => new Date(d.lock) > Date.now()); cur = Math.max(0, firstOpen);
+  $('#made').textContent = 'Updated ' + fmt(DATA.made) + ' · ' + DATA.slates.length + ' slates';
+  tabs(); show(); }).catch(() => { $('#panel').textContent = 'No lineups are built yet.'; });
+</script>
+</body>
+</html>
